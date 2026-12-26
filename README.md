@@ -32,7 +32,23 @@ O perfil volta a controlar as saídas vinculadas. Saídas sem vínculo podem man
 
 ### Cobertura
 
-Validação visual mais recente informada pelo usuário em 26/12/2026: teclado K95, mouse, RAM, duas ML140 e ventoinhas ligadas à placa-mãe funcionaram. As quatro ventoinhas da placa-mãe aparentam compartilhar um canal. A iluminação da bomba está fisicamente defeituosa e não pode ser validada visualmente. A GPU ainda precisa de validação após a revisão do controlador.
+Validação visual mais recente informada pelo usuário em 26/12/2026: todos os dispositivos RGB estão funcionando, incluindo GPU e RAM. As quatro ventoinhas da placa-mãe aparentam compartilhar um canal de iluminação. A iluminação da bomba está fisicamente defeituosa. O agrupamento ARGB não determina o agrupamento dos cabos PWM de velocidade.
+
+## Resfriamento inteligente
+
+Abra **Resfriamento** para consultar temperaturas e RPM. A primeira execução preserva as velocidades atuais. **Aplicar e ativar** inicia o perfil equilibrado e salva os ajustes. O motor funciona no Rust, independente da janela. Fechar a janela mantém o aplicativo na bandeja. Para encerrar, use **Sair e restaurar ventoinhas** no menu da bandeja.
+
+Cada canal permite escolher automático/original do hardware, perfil equilibrado, curva personalizada ou velocidade fixa, conforme as capacidades detectadas. O seletor apresenta todos os sensores nativos disponíveis, com a escolha recomendada primeiro. É possível nomear os grupos. As curvas aceitam de dois a sete pontos crescentes no formato `temperatura:porcentagem`, com limites conservadores de 30% a 100%, além dos limites do driver. A proteção térmica prevalece sobre velocidades baixas. Zero RPM da GPU continua sob responsabilidade do firmware no modo automático.
+
+Por padrão, o H115i segue a temperatura do líquido com curva executada no próprio cooler. O gabinete segue a maior demanda entre curvas de CPU e GPU. A placa de vídeo segue sua própria temperatura, preservando o automático do firmware em baixa temperatura e usando uma faixa de histerese para evitar alternância frequente. Ao selecionar outro sensor para o H115i, o FreeRGB acompanha a curva em software. Os modos silencioso, equilibrado e extremo da bomba ficam disponíveis, sem oferecer parada. Uma alteração do cooler envia as configurações das duas ventoinhas juntas, com curva local segura para canais sem controle personalizado.
+
+Em **Identificar ventoinhas**, o usuário inicia um teste de doze segundos, dividido entre 70% e 90%. **Interromper e restaurar** cancela o teste. A proteção pode elevar a velocidade. Nenhum teste físico começa automaticamente. As configurações anteriores voltam após o teste, ou o controlador assume seu modo seguro. Ventoinhas em um divisor PWM compartilham o canal, mesmo com nomes ou LEDs separados.
+
+A descoberta térmica reconhece B450 AORUS M com IT8686E, H115i RGB Platinum e MSI RTX 4070 Gaming X Trio PCI 10DE:2786 / 1462:5136. A leitura local identificou três conectores de ventilação da placa-mãe, dois canais de controle NVIDIA, duas ventoinhas e a bomba do H115i, além de sensores de CPU, GPU, placa-mãe e líquido. Isso confirma telemetria e capacidades anunciadas. A resposta física a comandos de velocidade permanece para validação pelo usuário no app.
+
+Antes de assumir um canal, o motor salva um registro de recuperação e inicia outro processo do próprio FreeRGB como supervisor. Se o motor parar ou deixar de responder, o supervisor tenta recuperar os canais. A GPU volta ao automático. A placa-mãe recupera os registros originais de controle automático. Se o estado original era apenas uma porcentagem manual, o fallback usa 100% para não manter uma velocidade baixa sem sensor. O H115i recebe uma curva local equilibrada. Falhas são apresentadas no painel; conflito detectado interrompe o controle do canal até reaplicar os ajustes. A recuperação não pode garantir sucesso se o driver, USB ou hardware não aceitar mais comandos.
+
+A opção **Iniciar com o Windows** registra uma tarefa para a conta atual, com privilégios elevados e início na bandeja após entrar no Windows. A tarefa é reversível pelo app. Ajustes térmicos e recuperação ficam em `FreeRGB-data` ao lado do executável. Na instalação portátil deste computador, ficam em D. RGB e atalhos continuam com seu armazenamento anterior.
 
 | Componente | Integração |
 | --- | --- |
@@ -81,7 +97,9 @@ Requisitos para compilar no Windows x64: Rust estável MSVC, ferramentas C++ do 
 .\build.cmd --release --locked
 ```
 
-Após compilar release, `python tools/check-manifest.py` verifica a permissão solicitada pelo executável sem executá-lo. Execute também `node --test tools/test-discovery.cjs tools/test-model.cjs` para validar descoberta inicial, reconexão, serialização e adiamento durante edição. Com Cargo no PATH, use `cargo test --locked` para testar os relatórios HID e o isolamento de falhas. Execute `target\debug\FreeRGB.exe --autoteste` após `cargo build --locked` para testar a interface e a comunicação com o Rust, com resultado em `autoteste.log`. O argumento `--diagnostico` grava `diagnostico.json` no diretório de trabalho, com as interfaces e a disponibilidade de áudio. Esses testes não enviam cores ou alternam mute.
+Após compilar release, `python tools/check-manifest.py` verifica a permissão solicitada pelo executável sem executá-lo. Execute também `node --test tools/test-discovery.cjs tools/test-model.cjs tools/test-cooling.cjs` para validar descoberta, perfis e edição de curvas. Com Cargo no PATH, use `cargo test --locked` para verificar relatórios HID, pacotes de resfriamento, curvas e isolamento de falhas. Execute `target\debug\FreeRGB.exe --autoteste` após `cargo build --locked` para testar a interface e a comunicação com o Rust, com resultado em `autoteste.log`. Esse modo bloqueia comandos físicos de iluminação e resfriamento e usa transporte simulado no painel térmico.
+
+O argumento `--diagnostico` grava `diagnostico.json` com interfaces e disponibilidade de áudio. `--thermal-diagnostics` grava `thermal-diagnostics.json` com temperaturas, RPM e capacidades, preservando as velocidades. A leitura usa o driver PawnIO e pede administrador. Não execute instâncias de diagnóstico durante outro teste USB. Os módulos oficiais LpcIO e AMDFamily17, incorporados ao executável, complementam o módulo SMBus e não exigem instalar outro driver.
 
 ### Referências técnicas
 

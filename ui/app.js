@@ -1,7 +1,7 @@
 const $=s=>document.querySelector(s)
 let devices=[]
-const pages=['Visão geral','Dispositivos','Perfis','Botões e atalhos','Configurações']
-const paths=['M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z','M3 4h18v13H3z M12 17v4 M8 21h8','M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5','M2 5h20v14H2z M6 9h.1 M10 9h.1 M14 9h.1 M18 9h.1 M7 15h10','M4 7h8m4 0h4M4 17h4m4 0h8M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M12 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0','M9 6l6 6-6 6','M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0','M12 2v10M6 5a9 9 0 1 0 12 0','M6 6l12 12M6 18L18 6']
+const pages=['Visão geral','Dispositivos','Perfis','Botões e atalhos','Configurações','Resfriamento']
+const paths=['M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z','M3 4h18v13H3z M12 17v4 M8 21h8','M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5','M2 5h20v14H2z M6 9h.1 M10 9h.1 M14 9h.1 M18 9h.1 M7 15h10','M4 7h8m4 0h4M4 17h4m4 0h8M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M12 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0','M9 6l6 6-6 6','M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0','M12 2v10M6 5a9 9 0 1 0 12 0','M6 6l12 12M6 18L18 6','M12 10c-8-9-12 2-3 3-5 10 7 13 7 3 10 3 10-9 1-9 M14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0']
 const icon=n=>`<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[n]}"/></svg>`
 const effects=['Onda arco-íris','Cor fixa','Respiração','Ciclo de cores','Piscar']
 const profile=RGBModel.profile
@@ -31,8 +31,8 @@ function draw(){
  p=state.profiles[state.current];edit=p
  const outputs=devices.flatMap(d=>d.outputs)
  const active=outputs.filter(controlled).length
- const nav=i=>`<button title="${pages[i]}" class="${page===i?'active':''}" onclick="go(${i})">${icon(i)}<span>${pages[i]}</span></button>`
- $('nav').innerHTML=[0,1,2,3].map(nav).join('')
+ const nav=i=>`<button title="${pages[i]}" class="${page===i?'active':''}" onclick="go(${i})">${icon(i===5?9:i)}<span>${pages[i]}</span></button>`
+ $('nav').innerHTML=[0,1,5,2,3].map(nav).join('')
  $('footer').innerHTML=nav(4)
  $('header').innerHTML=`<h1>${pages[page]}</h1><div class="actions"><button onclick="go(4)" title="Dispositivos reconhecidos"><span style="color:${connected?'#13b680':'#e8a336'}">●</span>${scanning?'Detectando…':devices.length+' reconhecidos'}</button><select aria-label="Perfil ativo" onchange="choose(+this.value)">${options(state.profiles.map(x=>x.name),state.current)}</select></div>`
  let html=''
@@ -60,6 +60,7 @@ function draw(){
  if(page===4&&targets.length)html='<div class="panel row"><div><h3>Teste de iluminação</h3><p>Escolha uma saída e controle as cores sem editar o perfil.</p></div><button class="primary" '+(scanning?'disabled':'')+' onclick="testDialog()">Testar luzes</button></div>'+html
  if(page===4&&inventory.length)html+='<h2 class="bar">Diagnóstico</h2>'+inventory.map(x=>'<p class="panel">'+escape(x)+'</p>').join('')
  $('section').innerHTML=html
+ if(page===5&&window.CoolingUI)CoolingUI.render()
 }
 function exportProfiles(){
  const url=URL.createObjectURL(new Blob([JSON.stringify({version:2,profiles:state.profiles})],{type:'application/json'}))

@@ -4,3 +4,7 @@ __pycache__/
 /target/
 /gen/
 /diagnostico.json
+/thermal-diagnostics.json
+/startup-result.json
+/guard-selftest.json
+/FreeRGB-data/

@@ -53,7 +53,7 @@ extern "system" {
         size: *mut u32,
     ) -> i32;
 }
-fn b450_aorus_m() -> bool {
+pub(crate) fn b450_aorus_m() -> bool {
     let sub: Vec<_> = "HARDWARE\\DESCRIPTION\\System\\BIOS\0"
         .encode_utf16()
         .collect();

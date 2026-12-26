@@ -1,9 +1,13 @@
 #![windows_subsystem = "windows"]
+mod cooling;
 mod corsair;
 mod inventory;
 mod msi;
+mod pawn;
 mod slipstream;
 mod smbus;
+mod thermal_board;
+mod thermal_gpu;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -237,7 +241,192 @@ fn smoke_result(result: String, app: tauri::AppHandle) {
     }
 }
 
+#[tauri::command]
+fn cooling_status(state: tauri::State<'_, Mutex<cooling::Cooling>>) -> cooling::Snapshot {
+    state.lock().unwrap().snapshot.clone()
+}
+#[tauri::command]
+fn cooling_config(
+    config: cooling::Config,
+    state: tauri::State<'_, Mutex<cooling::Cooling>>,
+) -> Result<(), String> {
+    if cfg!(debug_assertions) && std::env::args().any(|a| a == "--autoteste") {
+        return Err("Escritas térmicas bloqueadas no autoteste".into());
+    }
+    state.lock().unwrap().configure(config)
+}
+#[tauri::command]
+fn cooling_test(
+    channel: String,
+    state: tauri::State<'_, Mutex<cooling::Cooling>>,
+) -> Result<(), String> {
+    if cfg!(debug_assertions) && std::env::args().any(|a| a == "--autoteste") {
+        return Err("Testes físicos bloqueados no autoteste".into());
+    }
+    state.lock().unwrap().test(channel)
+}
+#[tauri::command]
+fn cooling_stop(state: tauri::State<'_, Mutex<cooling::Cooling>>) {
+    state.lock().unwrap().cancel();
+}
+fn hidden_command(name: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut command = std::process::Command::new(name);
+    command.creation_flags(0x08000000);
+    command
+}
+// One UI/thermal owner per machine. The supervisor has its own explicit mode.
+fn single_instance() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateMutexW(attr: *const std::ffi::c_void, owner: i32, name: *const u16) -> usize;
+        fn GetLastError() -> u32;
+        fn FindWindowW(class: *const u16, title: *const u16) -> usize;
+        fn ShowWindow(window: usize, command: i32) -> i32;
+        fn SetForegroundWindow(window: usize) -> i32;
+    }
+    let name: Vec<_> = "Global\\FreeRGB.NativeControl\0".encode_utf16().collect();
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    let existing = handle != 0 && unsafe { GetLastError() } == 183;
+    if existing && !std::env::args().any(|a| a == "--tray") {
+        let title: Vec<_> = "FreeRGB\0".encode_utf16().collect();
+        unsafe {
+            let window = FindWindowW(std::ptr::null(), title.as_ptr());
+            if window != 0 {
+                ShowWindow(window, 9);
+                SetForegroundWindow(window);
+            }
+        }
+    }
+    handle != 0 && !existing
+}
+#[tauri::command]
+fn startup_status() -> bool {
+    hidden_command("schtasks.exe")
+        .args(["/Query", "/TN", "FreeRGB"])
+        .output()
+        .is_ok_and(|r| r.status.success())
+}
+#[tauri::command]
+fn startup_set(enabled: bool) -> Result<(), String> {
+    if cfg!(debug_assertions) && std::env::args().any(|a| a == "--autoteste") {
+        return Err("Inicialização bloqueada no autoteste".into());
+    }
+    if !enabled {
+        if !startup_status() {
+            return Ok(());
+        }
+        let result = hidden_command("schtasks.exe")
+            .args(["/Delete", "/TN", "FreeRGB", "/F"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        return if result.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&result.stderr).into_owned())
+        };
+    }
+    let result = hidden_command("whoami.exe")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let line = String::from_utf8_lossy(&result.stdout);
+    let sid = line
+        .trim()
+        .split(',')
+        .nth(1)
+        .unwrap_or("")
+        .trim_matches('"');
+    if !sid.starts_with("S-1-")
+        || !sid
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b == b'-' || b == b'S')
+    {
+        return Err("Não foi possível identificar a conta do Windows".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let escaped = exe
+        .to_string_lossy()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;");
+    std::fs::create_dir_all(cooling::directory()).map_err(|e| e.to_string())?;
+    let path = cooling::directory().join("startup.xml");
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?><Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{sid}</UserId></LogonTrigger></Triggers><Principals><Principal id="Author"><UserId>{sid}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals><Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure></Settings><Actions Context="Author"><Exec><Command>{escaped}</Command><Arguments>--tray</Arguments></Exec></Actions></Task>"#
+    );
+    let bytes: Vec<u8> = std::iter::once(0xfeffu16)
+        .chain(xml.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    let result = hidden_command("schtasks.exe")
+        .args(["/Create", "/TN", "FreeRGB", "/XML"])
+        .arg(&path)
+        .arg("/F")
+        .output()
+        .map_err(|e| e.to_string())?;
+    if result.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Inicialização não registrada: {} {}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        ))
+    }
+}
+
 fn main() {
+    let arguments: Vec<_> = std::env::args().collect();
+    if cfg!(debug_assertions) && arguments.iter().any(|a| a == "--guard-selftest") {
+        let result = cooling::guard_selftest();
+        std::fs::write(
+            "guard-selftest.json",
+            serde_json::to_vec_pretty(&result).unwrap(),
+        )
+        .unwrap();
+        std::process::exit(if result.is_ok() { 0 } else { 1 });
+    }
+    if cfg!(debug_assertions) {
+        if let Some(index) = arguments.iter().position(|a| a == "--guard-parent") {
+            let seconds = arguments
+                .get(index + 1)
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(1)
+                .min(35);
+            std::thread::sleep(Duration::from_secs(seconds));
+            return;
+        }
+    }
+    if let Some(index) = arguments.iter().position(|a| a == "--cooling-guard") {
+        if let Some(parent) = arguments.get(index + 1).and_then(|p| p.parse().ok()) {
+            cooling::guard_main(parent);
+        }
+        return;
+    }
+    if arguments.iter().any(|a| a == "--install-startup") {
+        let result = startup_set(true);
+        let _ = std::fs::write(
+            "startup-result.json",
+            serde_json::to_string(&result).unwrap(),
+        );
+        return;
+    }
+    if arguments.iter().any(|a| a == "--thermal-diagnostics") {
+        let mut controllers = Controllers::default();
+        let _ = controllers.discover();
+        let mut engine = cooling::Cooling::new();
+        engine.read_only();
+        engine.tick(&mut controllers.usb);
+        std::fs::write(
+            "thermal-diagnostics.json",
+            serde_json::to_vec_pretty(&engine.snapshot).unwrap(),
+        )
+        .unwrap();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--diagnostico") {
         let _com = Apartment::init().unwrap();
         let mut report = Controllers::default().discover();
@@ -253,9 +442,13 @@ fn main() {
         .unwrap();
         return;
     }
+    if !arguments.iter().any(|a| a == "--autoteste") && !single_instance() {
+        return;
+    }
     let keys = Keys::default();
     tauri::Builder::default()
         .on_page_load(|webview, payload| {
+            if std::env::args().any(|a|a=="--cooling")&&matches!(payload.event(),tauri::webview::PageLoadEvent::Finished){let _=webview.eval("go(5)");}
             if cfg!(debug_assertions)
                 && std::env::args().any(|s| s == "--autoteste")
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
@@ -264,6 +457,9 @@ fn main() {
             }
         })
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested{api,..}=event{
+                api.prevent_close();let _=window.hide();
+            }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 window
                     .state::<Mutex<Controllers>>()
@@ -275,7 +471,32 @@ fn main() {
         })
         .manage(Mutex::new(Controllers::default()))
         .manage(keys.clone())
+        .manage(Mutex::new(cooling::Cooling::new()))
         .setup(move |app| {
+            let automated=cfg!(debug_assertions)&&std::env::args().any(|a|a=="--autoteste");
+            if !automated{
+                use tauri::{menu::{Menu,MenuItem},tray::TrayIconBuilder};
+                let open=MenuItem::with_id(app,"open","Abrir FreeRGB",true,None::<&str>)?;
+                let exit=MenuItem::with_id(app,"quit","Sair e restaurar ventoinhas",true,None::<&str>)?;
+                let menu=Menu::with_items(app,&[&open,&exit])?;
+                TrayIconBuilder::new().icon(app.default_window_icon().unwrap().clone()).tooltip("FreeRGB · iluminação e refrigeração").menu(&menu).show_menu_on_left_click(true).on_menu_event(|app,event|{
+                    if event.id.as_ref()=="open"{if let Some(window)=app.get_webview_window("main"){let _=window.show();let _=window.set_focus();}}
+                    if event.id.as_ref()=="quit"{let result={let controllers_state=app.state::<Mutex<Controllers>>();let engine_state=app.state::<Mutex<cooling::Cooling>>();let mut controllers=controllers_state.lock().unwrap();let mut engine=engine_state.lock().unwrap();let result=engine.shutdown(&mut controllers.usb);if result.is_ok(){controllers.usb.release();}result};if result.is_ok(){app.exit(0);}else if let Some(window)=app.get_webview_window("main"){let _=window.show();let _=window.eval("alert('Não foi possível restaurar as ventoinhas. Consulte o painel de resfriamento antes de sair.')");}}
+                }).build(app)?;
+                if std::env::args().any(|a|a=="--tray"){if let Some(window)=app.get_webview_window("main"){let _=window.hide();}}
+                let handle=app.handle().clone();
+                std::thread::spawn(move||{
+                    // The worker owns thermal state; the window can remain hidden.
+                    let mut initialized=false;
+                    loop{
+                        {let controller_state=handle.state::<Mutex<Controllers>>();let engine_state=handle.state::<Mutex<cooling::Cooling>>();let mut controllers=controller_state.lock().unwrap();let mut engine=engine_state.lock().unwrap();
+                         if !initialized{controllers.usb.discover(&mut Scan::default());engine.startup_recovery(&mut controllers.usb);initialized=true;}
+                         engine.tick(&mut controllers.usb);
+                        }
+                        std::thread::sleep(Duration::from_secs(2));
+                    }
+                });
+            }
             let window = app.get_webview_window("main").unwrap();
             std::thread::spawn(move || {
                 let mut down = [false; 4];
@@ -305,6 +526,7 @@ fn main() {
             mic,
             sound,
             smoke_result
+            ,cooling_status,cooling_config,cooling_test,cooling_stop,startup_set,startup_status
         ])
         .run(tauri::generate_context!())
         .expect("Erro ao iniciar FreeRGB");

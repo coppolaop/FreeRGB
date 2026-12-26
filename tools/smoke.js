@@ -63,6 +63,35 @@
   await new Promise(r=>setTimeout(r,400))
   check(frames.some(f=>f['Simulado A']?.[0][2]===140&&f['Simulado B']?.[0][2]===140),'todas as saídas')
   await new Promise(resolve=>{modal.addEventListener('close',resolve,{once:true});modal.close()})
+  // Exercise cooling UI through an in-memory transport. Native thermal writes
+  // are blocked independently in --autoteste, including if this fixture fails.
+  const thermal={sensors:[{id:'cpu.package',name:'CPU simulada',value:40,critical:90},{id:'hydro.liquid',name:'Líquido simulado',value:28,critical:55}],channels:[{id:'hydro.0',name:'Ventoinha simulada',device:'Cooler simulado',rpm:800,actual:40,requested:null,minimum:30,maximum:100,controllable:true,status:'Sem alteração'},{id:'hydro.pump',name:'Bomba simulada',device:'Cooler simulado',rpm:2300,actual:65,controllable:false,status:'Modo da bomba'}],config:{enabled:false,channels:{},pump:1},errors:[],testing:null,guard:false,updated:1}
+  const calls=[]
+  const originalInvoke=window.__TAURI__.core.invoke
+  CoolingUI.setTransportForTests(async(name,args)=>{
+   if(name==='cooling_status')return structuredClone(thermal)
+   if(name==='cooling_config'){calls.push({name,args});thermal.config=structuredClone(args.config);return}
+   if(name==='cooling_test'){calls.push({name,args});thermal.testing=args.channel;return}
+   if(name==='cooling_stop'){thermal.testing=null;return}
+   return originalInvoke(name,args)
+  })
+  go(5);await new Promise(r=>setTimeout(r,100));await CoolingUI.refresh()
+  check(document.querySelectorAll('.thermal-channel').length===2,'canais térmicos detectados')
+  check(document.querySelector('section').textContent.includes('CPU simulada'),'todos os sensores disponíveis')
+  check(calls.length===0,'abrir painel não altera velocidade')
+  CoolingUI.set('hydro.0','mode','curve')
+  check(document.querySelector('textarea').value.endsWith('60:100'),'curva recomendada por domínio')
+  await CoolingUI.apply(true)
+  check(calls.some(c=>c.name==='cooling_config'&&c.args.config.enabled),'ativação explícita')
+  check(!('hydro.pump' in thermal.config.channels),'bomba não recebe curva de ventoinha')
+  CoolingUI.curveInput('hydro.0','30:0\n60:100')
+  await CoolingUI.apply(false)
+  check(!thermal.config.enabled,'desativação permanece disponível com curva inválida na edição')
+  await CoolingUI.test('hydro.0')
+  check(!document.querySelector('#thermal-testbar').hidden,'interrupção acessível durante teste')
+  await CoolingUI.stop()
+  check(document.querySelector('#thermal-testbar').hidden,'teste interrompido')
+  CoolingUI.setTransportForTests(originalInvoke)
   result+=' '+JSON.stringify({devices:detected.map(d=>({name:d.name,outputs:d.outputs.length}))})
  }catch(error){result=String(error)}
  await invoke('smoke_result',{result})

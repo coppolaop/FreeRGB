@@ -1,4 +1,4 @@
-//! Volatile lighting and K95 input-mode initialization. No cooling or flash writes.
+//! Volatile lighting, K95 input mode and H115i thermal commands. No flash writes.
 use crate::{sample, Frame, Scan};
 use hidapi::{HidApi, HidDevice};
 use std::collections::BTreeSet;
@@ -14,6 +14,7 @@ pub struct Usb {
     keyboard: Port,
     hydro: Port,
     sequence: u8,
+    hydro_lighting_initialized: bool,
 }
 
 #[derive(Default)]
@@ -37,6 +38,75 @@ impl Port {
 }
 
 impl Usb {
+    pub fn has_cooler(&self) -> bool {
+        self.hydro.path.is_some()
+    }
+    fn hydro_exchange(&mut self, feature: u8, payload: &[u8]) -> Result<[u8; 64], String> {
+        if payload.len() > 61 {
+            return Err("Pacote H115i inválido".into());
+        }
+        let device = self.hydro.connect()?;
+        // The same sequence and handle are shared by lighting and thermal traffic.
+        let mut stale = [0; 64];
+        for _ in 0..16 {
+            if device
+                .read_timeout(&mut stale, 0)
+                .map_err(|e| e.to_string())?
+                == 0
+            {
+                break;
+            }
+        }
+        self.sequence = self.sequence % 31 + 1;
+        let mut report = [0; 65];
+        report[1] = 0x3f;
+        report[2] = (self.sequence << 3) | feature;
+        report[3..3 + payload.len()].copy_from_slice(payload);
+        report[64] = crc(&report[2..64]);
+        write(device, &report)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
+        while std::time::Instant::now() < deadline {
+            let mut reply = [0; 64];
+            let n = device
+                .read_timeout(&mut reply, 100)
+                .map_err(|e| e.to_string())?;
+            if n > 0 && std::env::args().any(|a| a == "--thermal-diagnostics") {
+                let _ = std::fs::write("hydro-reply.bin", &reply[..n]);
+                let _ = std::fs::write("hydro-request.bin", report);
+            }
+            // Platinum status reports can retain the previous sequence even
+            // for a fresh status query. Match the upstream protocol's length
+            // and checksum checks; subsequent telemetry verifies the effect.
+            if n == 64 && crc(&reply[1..]) == 0 {
+                return Ok(reply);
+            }
+        }
+        Err("H115i sem confirmação válida para esta transação".into())
+    }
+    pub fn cooling_status(&mut self) -> Result<HydroStatus, String> {
+        let data = self.hydro_exchange(0, &[0xff])?;
+        let temperature = data[8] as f64 + data[7] as f64 / 255.;
+        if !(1.0..80.0).contains(&temperature) {
+            return Err("Sensor do líquido inválido".into());
+        }
+        let mut rpm = [0; 3];
+        let mut duty = [0.; 3];
+        for (i, offset) in [14, 21, 28].into_iter().enumerate() {
+            rpm[i] = u16::from_le_bytes([data[offset + 1], data[offset + 2]]) as u32;
+            duty[i] = data[offset] as f64 * 100. / 255.;
+        }
+        Ok(HydroStatus {
+            supported: (data[2] >> 4, data[2] & 15, data[3]) >= (1, 1, 0),
+            temperature,
+            rpm,
+            duty,
+        })
+    }
+    pub fn cooling_apply(&mut self, fans: &[HydroFan; 2], pump: u8) -> Result<(), String> {
+        self.hydro_exchange(0, &cooling_payload(fans, pump)?)?;
+        self.hydro_lighting_initialized = false;
+        Ok(())
+    }
     pub fn discover(&mut self, scan: &mut Scan) {
         *self = Self::default();
         let Ok(api) = HidApi::new() else {
@@ -87,6 +157,7 @@ impl Usb {
         }
         if let Err(error) = self.cooler(frame) {
             self.hydro.handle = None;
+            self.hydro_lighting_initialized = false;
             for key in [PUMP, FANS] {
                 failures.insert(key.into(), error.clone());
             }
@@ -118,29 +189,86 @@ impl Usb {
     }
     fn cooler(&mut self, frame: &Frame) -> Result<(), String> {
         if frame.contains_key(PUMP) || frame.contains_key(FANS) {
-            let initialize = self.hydro.handle.is_none();
-            let device = self.hydro.connect()?;
+            let initialize = !self.hydro_lighting_initialized;
             for (command, payload) in hydro_data(frame, initialize) {
-                self.sequence = self.sequence % 31 + 1;
-                let mut report = [0u8; 65];
-                report[1] = 0x3f;
-                report[2] = (self.sequence << 3) | command;
-                report[3..64].copy_from_slice(&payload);
-                report[64] = crc(&report[2..64]);
-                write(device, &report)?;
-                let mut reply = [0; 64];
-                let n = device
-                    .read_timeout(&mut reply, 300)
-                    .map_err(|e| e.to_string())?;
-                if n != 64 || crc(&reply[1..]) != 0 {
-                    return Err("H115i sem confirmação válida".into());
-                }
+                self.hydro_exchange(command, &payload)?;
             }
+            self.hydro_lighting_initialized = true;
         } else {
-            self.hydro.handle = None
+            self.hydro.handle = None;
+            self.hydro_lighting_initialized = false;
         }
         Ok(())
     }
+}
+
+pub struct HydroStatus {
+    pub supported: bool,
+    pub temperature: f64,
+    pub rpm: [u32; 3],
+    pub duty: [f64; 3],
+}
+#[derive(Clone, Debug)]
+pub enum HydroFan {
+    Curve(Vec<(f64, f64)>),
+    Fixed(f64),
+}
+pub fn balanced_hydro() -> HydroFan {
+    HydroFan::Curve(vec![
+        (25., 35.),
+        (30., 40.),
+        (35., 55.),
+        (40., 75.),
+        (45., 100.),
+        (55., 100.),
+        (60., 100.),
+    ])
+}
+fn cooling_payload(fans: &[HydroFan; 2], pump: u8) -> Result<[u8; 61], String> {
+    if pump > 2 {
+        return Err("Modo da bomba inválido".into());
+    }
+    let mut payload = [0; 61];
+    payload[0] = 0x14;
+    let data = &mut payload[1..];
+    data[..8].copy_from_slice(&[0, 255, 5, 255, 255, 255, 255, 255]);
+    data[20] = pump;
+    data[26] = 7;
+    for (fan, (mode, duty, profile)) in fans.iter().zip([(8, 13, 27), (14, 19, 41)]) {
+        match fan {
+            HydroFan::Fixed(value) => {
+                if !value.is_finite() || !(30.0..=100.0).contains(value) {
+                    return Err("Velocidade H115i inválida".into());
+                }
+                data[mode] = 2;
+                data[duty] = (value * 255. / 100.).round() as u8;
+            }
+            HydroFan::Curve(points) => {
+                if points.is_empty()
+                    || points.len() > 7
+                    || points.iter().any(|(t, d)| {
+                        !t.is_finite()
+                            || !d.is_finite()
+                            || !(0.0..=60.0).contains(t)
+                            || !(30.0..=100.0).contains(d)
+                    })
+                    || points
+                        .windows(2)
+                        .any(|w| w[0].0 >= w[1].0 || w[0].1 > w[1].1)
+                    || points.last() != Some(&(60., 100.))
+                {
+                    return Err("Curva local precisa de até sete pontos crescentes e terminar em 60°C / 100%".into());
+                }
+                data[mode] = 0;
+                for i in 0..7 {
+                    let (t, d) = points[i.min(points.len() - 1)];
+                    data[profile + 2 * i] = t.round() as u8;
+                    data[profile + 2 * i + 1] = (d * 255. / 100.).round() as u8;
+                }
+            }
+        }
+    }
+    Ok(payload)
 }
 
 // K95 Platinum requires software mode, brightness and its key input table
@@ -275,6 +403,29 @@ fn crc(bytes: &[u8]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cooling_packet_keeps_both_fans_and_pump() {
+        let packet = cooling_payload(&[balanced_hydro(), HydroFan::Fixed(70.)], 1).unwrap();
+        assert_eq!(packet[0], 0x14);
+        assert_eq!(packet[9], 0);
+        assert_eq!(packet[15], 2);
+        assert_eq!(packet[21], 1);
+        assert_eq!(packet[27], 7);
+        assert_eq!(&packet[40..42], &[60, 255]);
+        assert_eq!(packet[20], 179);
+    }
+    #[test]
+    fn unsafe_cooler_curve_is_rejected() {
+        assert!(cooling_payload(
+            &[
+                HydroFan::Curve(vec![(20., 30.), (40., 50.)]),
+                balanced_hydro()
+            ],
+            1
+        )
+        .is_err());
+        assert!(cooling_payload(&[HydroFan::Fixed(0.), balanced_hydro()], 1).is_err());
+    }
     #[test]
     fn keyboard_initializes_before_colors() {
         let packets = keyboard_init();

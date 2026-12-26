@@ -93,6 +93,16 @@ test('empty inventory retries after 30 seconds',async()=>{
  f.setNow(30000);await f.controller.check()
  assert.equal(count,2)
 })
+test('partial native discovery retries even when USB devices were detected',async()=>{
+ let count=0
+ const f=fixture({scan:async()=>{count++;return {targets:['USB'],retryRequired:count===1}}})
+ await f.controller.check()
+ f.setNow(14999);await f.controller.check()
+ assert.equal(count,1)
+ f.setNow(15000);await f.controller.check()
+ assert.equal(count,2)
+ assert.equal(f.controller.retryAt,0)
+})
 test('start launches discovery and stop cancels background scheduling',async()=>{
  const f=fixture()
  f.controller.start()

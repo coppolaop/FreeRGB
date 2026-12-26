@@ -1,12 +1,13 @@
 @echo off
+setlocal
 cd /d "%~dp0"
-if exist "target\release\FreeRGB.exe" (
- start "" "target\release\FreeRGB.exe"
- exit /b
-)
-if not exist "target\debug\FreeRGB.exe" call build.cmd
-if not exist "target\debug\FreeRGB.exe" (
+set "FREERGB_EXEC=%~dp0target\release\FreeRGB.exe"
+if exist "%FREERGB_EXEC%" goto launch
+set "FREERGB_EXEC=%~dp0target\debug\FreeRGB.exe"
+if not exist "%FREERGB_EXEC%" call build.cmd
+if not exist "%FREERGB_EXEC%" (
  pause
  exit /b 1
 )
-start "" "target\debug\FreeRGB.exe"
+:launch
+powershell.exe -NoProfile -Command "Start-Process -FilePath $env:FREERGB_EXEC -WorkingDirectory (Split-Path $env:FREERGB_EXEC) -Verb RunAs"

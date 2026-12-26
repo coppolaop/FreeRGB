@@ -28,6 +28,8 @@ struct Scan {
     targets: Vec<String>,
     inventory: Vec<String>,
     devices: Vec<inventory::Device>,
+    #[serde(rename = "retryRequired")]
+    retry_required: bool,
 }
 
 #[derive(Default)]

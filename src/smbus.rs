@@ -262,31 +262,29 @@ impl Internal {
             {
                 let _lock = driver.lock()?;
                 for port in 0..=1 {
-                    driver.select(port)?;
+                    if let Err(e) = driver.select(port) {
+                        scan.inventory
+                            .push(format!("SMBus {port} indisponível: {e}"));
+                        if port == 0 {
+                            scan.retry_required = true;
+                        }
+                        continue;
+                    }
                     for address in (0x58..=0x5f).chain(0x18..=0x1f) {
-                        let Ok(sig) = driver.read(address, 0x43) else {
-                            continue;
+                        let info = match identify_ram(
+                            |reg| driver.read(address, reg),
+                            |reg, value| driver.write(address, reg, value),
+                        ) {
+                            Ok(Some(info)) => info,
+                            Ok(None) => continue,
+                            Err(error) => {
+                                scan.inventory.push(format!(
+                                    "RAM {address:02X} no barramento {port}: {error}"
+                                ));
+                                scan.retry_required = true;
+                                continue;
+                            }
                         };
-                        if !matches!(sig, 0x1a..=0x1c)
-                            || !matches!(driver.read(address, 0x44), Ok(1 | 3 | 4))
-                        {
-                            continue;
-                        }
-                        // Read the controller identity, with CRC validation, before exposing it.
-                        driver.write(address, 0x61, 0)?;
-                        driver.write(address, 0x21, 0)?;
-                        let mut info = [0; 32];
-                        for v in &mut info {
-                            *v = driver.read(address, 0x40)?
-                        }
-                        if crc(&info) != driver.read(address, 0x42)? {
-                            continue;
-                        }
-                        if u16::from_le_bytes([info[0], info[1]]) != 0x1b1c
-                            || !matches!(u16::from_le_bytes([info[2], info[3]]), 0x0100 | 0x0101)
-                        {
-                            continue;
-                        }
                         let name = format!("Vengeance RGB Pro · barramento {port} · {address:02X}");
                         scan.inventory.push(format!(
                             "{name} · identidade e CRC confirmados · protocolo {}",
@@ -356,6 +354,11 @@ impl Internal {
         match result {
             Ok(v) => Some(v),
             Err(e) => {
+                if (e.starts_with("SMBus ") && !e.starts_with("SMBus disponível, mas a placa"))
+                    || e.starts_with("Resposta SMBus incompleta")
+                {
+                    scan.retry_required = true;
+                }
                 scan.inventory.push(e);
                 None
             }
@@ -446,6 +449,35 @@ impl Internal {
             }
         }
     }
+}
+fn identify_ram(
+    mut read: impl FnMut(u8) -> Result<u8, String>,
+    mut write: impl FnMut(u8, u8) -> Result<(), String>,
+) -> Result<Option<[u8; 32]>, String> {
+    let Ok(signature) = read(0x43) else {
+        return Ok(None);
+    };
+    if !matches!(signature, 0x1a..=0x1c) {
+        return Ok(None);
+    }
+    if !matches!(read(0x44)?, 1 | 3 | 4) {
+        return Ok(None);
+    }
+    write(0x61, 0)?;
+    write(0x21, 0)?;
+    let mut info = [0; 32];
+    for byte in &mut info {
+        *byte = read(0x40)?
+    }
+    if crc(&info) != read(0x42)? {
+        return Err("Checksum de identificação divergente. Nova tentativa automática.".into());
+    }
+    if u16::from_le_bytes([info[0], info[1]]) != 0x1b1c
+        || !matches!(u16::from_le_bytes([info[2], info[3]]), 0x0100 | 0x0101)
+    {
+        return Ok(None);
+    }
+    Ok(Some(info))
 }
 fn fusion2_packet([r, g, b]: [u8; 3]) -> [u8; 32] {
     let mut data = [0; 32];
@@ -569,6 +601,44 @@ fn fusion_color(bus: &Driver, ch: u8, color: [u8; 3]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn fixture_ram(fail: bool, bad_crc: bool) -> Result<Option<[u8; 32]>, String> {
+        let mut info = [0; 32];
+        info[..4].copy_from_slice(&[0x1c, 0x1b, 0, 1]);
+        info[28] = 4;
+        let mut index = 0;
+        identify_ram(
+            |reg| match reg {
+                0x43 => Ok(0x1a),
+                0x44 => Ok(4),
+                0x40 => {
+                    if fail && index == 5 {
+                        return Err("Falha transitória do módulo".into());
+                    }
+                    let value = info[index];
+                    index += 1;
+                    Ok(value)
+                }
+                0x42 => Ok(crc(&info) ^ u8::from(bad_crc)),
+                _ => Err("Leitura inesperada".into()),
+            },
+            |reg, value| {
+                assert!(matches!(reg, 0x61 | 0x21));
+                assert_eq!(value, 0);
+                Ok(())
+            },
+        )
+    }
+    #[test]
+    fn ram_identification_failure_is_local_to_the_probe() {
+        let first = fixture_ram(false, false).unwrap().unwrap();
+        assert_eq!(first[28], 4);
+        assert!(fixture_ram(true, false).is_err());
+        assert!(fixture_ram(false, false).unwrap().is_some());
+    }
+    #[test]
+    fn invalid_ram_identity_is_not_exposed_as_a_working_controller() {
+        assert!(fixture_ram(false, true).is_err());
+    }
     #[test]
     fn ram_direct_crc_and_last_led() {
         let packet = ram_direct(&[[1, 2, 3], [40, 50, 60]]);

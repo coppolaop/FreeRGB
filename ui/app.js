@@ -9,6 +9,9 @@ let state=RGBModel.load(localStorage.freeRGB)
 if(localStorage.freeRGB&&JSON.parse(localStorage.freeRGB).version!==2&&!localStorage.freeRGBBackupV1){
  localStorage.freeRGBBackupV1=localStorage.freeRGB
 }
+if(localStorage.freeRGB&&JSON.parse(localStorage.freeRGB).version===2&&!localStorage.freeRGBBackupV2&&state.profiles.some(p=>Object.values(p.channels).some(c=>!c.enabledSource))){
+ localStorage.freeRGBBackupV2=localStorage.freeRGB
+}
 let page=0,filter=0,targets=[],connected=false,timer,p,lastFrame=''
 const escape=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;')
 const options=(list,index)=>list.map((v,i)=>`<option value="${i}" ${index===i?'selected':''}>${escape(v)}</option>`).join('')
@@ -99,12 +102,14 @@ function toggleDevice(i,on){
   for(const out of d.outputs)if(p.channels[out.id].enabled)p.channels[out.id].on=true
  }
  for(const out of d.outputs)delete failures[out.key]
+ for(const out of d.outputs)p.channels[out.id].enabledSource='user'
  lastFrame=''
  draw()
 }
 function toggleChannel(i,j,on){
  const out=devices[i].outputs[j]
  p.channels[out.id].enabled=on
+ p.channels[out.id].enabledSource='user'
  delete failures[out.key]
  lastFrame='';draw()
 }
@@ -189,7 +194,7 @@ function editor(i,channel=-1){
  const inheritance=out?'Seguir iluminação do dispositivo':'Seguir iluminação global'
  show(label,`
   ${global?'':art(d.kind,i)+'<label>Canal<select aria-label="Canal"></select></label>'}
-  ${out?'<div class="row" style="margin-bottom:18px"><span>Controlar este canal</span>'+toggle(out&&edit.enabled,'edit.enabled=this.checked','Controlar este canal')+'</div>':''}
+  ${out?'<div class="row" style="margin-bottom:18px"><span>Controlar este canal</span>'+toggle(out&&edit.enabled,"edit.enabled=this.checked;edit.enabledSource='user'",'Controlar este canal')+'</div>':''}
   Efeito<select aria-label="Efeito" onchange="setEffect(${i},${channel},+this.value-${global?0:1})">${options(global?effects:[inheritance,...effects],edit.e+(global?0:1))}</select>
   ${[1,2,4].includes(edit.e)?'<div class="row">Cor<input type="color" value="'+edit.color+'" oninput="edit.color=this.value;save()"></div>':''}
   ${global?range(edit,'s','Velocidade'):range(edit,'b','Brilho relativo')}

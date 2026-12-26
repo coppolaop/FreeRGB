@@ -25,7 +25,7 @@ class DeviceDiscovery {
   try{
    const result=await this.scan()
    this.onResult(result)
-   this.retryAt=result.targets.length?0:this.now()+30000
+   this.retryAt=result.retryRequired?this.now()+15000:result.targets.length?0:this.now()+30000
    return true
   }catch(error){
    this.retryAt=this.now()+15000

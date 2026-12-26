@@ -8,14 +8,21 @@ const RGBModel=(()=>{
    const fresh=!own(p.devices,d.id)
    if(fresh)p.devices[d.id]=settings()
    for(const out of d.outputs){
-    if(own(p.channels,out.id))continue
-    let value=settings(),enabled=false
+    if(own(p.channels,out.id)){
+     const channel=p.channels[out.id]
+     if(!channel.enabledSource){
+      channel.enabledSource=channel.enabled||p.legacyLinks&&own(p.legacyLinks,out.key)?'legacy':'default'
+      if(channel.enabledSource==='default'&&out.enabled&&p.devices[d.id].on&&channel.on)channel.enabled=true
+     }
+     continue
+    }
+    let value=settings(),enabled=out.enabled,enabledSource='default'
     if(p.legacyItems){
      const index=p.legacyLinks?.[out.key]??out.legacyIndex
      if(Number.isInteger(index)&&p.legacyItems[index])value={...p.legacyItems[index]}
-     if(p.legacyLinks)enabled=own(p.legacyLinks,out.key)
+     if(p.legacyLinks&&own(p.legacyLinks,out.key)){enabled=true;enabledSource='legacy'}
     }
-    p.channels[out.id]={...value,enabled}
+    p.channels[out.id]={...value,enabled,enabledSource}
    }
    if(fresh&&p.legacyItems&&d.outputs.length){
     const values=d.outputs.map(out=>p.channels[out.id])
@@ -40,6 +47,10 @@ const RGBModel=(()=>{
    if(channel){
     if(typeof v.enabled!=='boolean')throw Error('Canal inválido')
     s.enabled=v.enabled
+    if(v.enabledSource!==undefined){
+     if(!['default','legacy','user'].includes(v.enabledSource))throw Error('Origem do canal inválida')
+     s.enabledSource=v.enabledSource
+    }
    }
    return [id,s]
   }))

@@ -4,17 +4,17 @@ Aplicativo desktop para Windows x64 com Tauri 2, Rust e interface local em HTML,
 
 ## Primeira execução
 
-1. Abra `target\release\FreeRGB.exe` ou `FreeRGB.cmd`. O lançador prefere a versão release e tenta compilar uma versão de desenvolvimento se não houver executável.
+1. Abra `target\release\FreeRGB.exe` ou `FreeRGB.cmd`. A versão release solicita a permissão de administrador necessária ao driver ao iniciar. O lançador prefere a versão release e tenta compilar uma versão de desenvolvimento se não houver executável.
 2. Escolha o perfil, o efeito e o brilho. A visão geral mostra somente os controladores RGB reconhecidos neste computador. As ilustrações representam tipos de dispositivo.
 3. A detecção começa automaticamente ao abrir. Em **Configurações**, confira as saídas e o diagnóstico. Os vínculos salvos são retomados assim que a detecção termina.
-4. Habilite o controle no cartão do dispositivo. No editor, escolha Todo o dispositivo ou um canal específico. Os canais também podem ser habilitados individualmente em Configurações.
+4. Use o cartão do dispositivo para ligar ou desligar sua iluminação. No editor, escolha Todo o dispositivo ou um canal específico. Os canais também podem ser habilitados individualmente em Configurações.
 5. Para apagar os LEDs, desligue a iluminação do dispositivo. Para parar de transmitir, desative seus canais em Configurações. Ao sair, o dispositivo pode manter a última cor. O aplicativo não grava perfis no firmware.
 
 ### Detecção automática
 
-O aplicativo detecta os controladores ao abrir e verifica mudanças nas interfaces HID a cada cinco segundos. O receptor sem fio é consultado a cada trinta segundos para identificar dispositivos que acordaram ou desligaram sem reconectar o USB. A detecção completa só se repete quando houver mudança, falha de comunicação ou ausência de controladores. Uma falha tem nova tentativa após quinze segundos. Sem dispositivos, o intervalo é de trinta segundos.
+O aplicativo detecta os controladores ao abrir e verifica mudanças nas interfaces HID a cada cinco segundos. O receptor sem fio é consultado a cada trinta segundos para identificar dispositivos que acordaram ou desligaram sem reconectar o USB. A detecção completa só se repete quando houver mudança, falha de comunicação ou ausência de controladores. Uma falha tem nova tentativa após quinze segundos. A detecção parcial também é repetida se um módulo falhar, mesmo quando os dispositivos USB foram encontrados. Falhas de um módulo ou barramento não descartam os demais controladores identificados. Sem dispositivos, o intervalo é de trinta segundos.
 
-Os perfis ficam preservados. As atualizações aguardam o fim de testes e diálogos de edição. Dispositivos com controle habilitado voltam ao efeito do perfil ativo automaticamente. Dispositivos novos aparecem reconhecidos, com o controle desativado até serem habilitados.
+Os perfis ficam preservados. As atualizações aguardam o fim de testes e diálogos de edição. Dispositivos com controle habilitado voltam ao efeito do perfil ativo automaticamente. Os canais principais de dispositivos reconhecidos passam a seguir o perfil ativo automaticamente. Rotas alternativas permanecem desativadas por padrão. Desativações explícitas registradas pelo usuário são preservadas.
 
 ### Inventário e perfis
 
@@ -22,7 +22,7 @@ A interface recebe nomes, tipos, identificadores e canais dos controladores dete
 
 Um dispositivo desconectado desaparece da lista, mas seus ajustes ficam salvos por identificador. Ao reconectar ou trocar a ordem da detecção, os efeitos continuam associados ao dispositivo correto. Dispositivos de Iluminação Dinâmica usam o identificador fornecido pelo Windows. Modelos sem controlador compatível não são apresentados como controláveis.
 
-Perfis antigos de dez grupos são migrados automaticamente, preservando vínculos habilitados, efeitos, brilho e atalhos. Uma cópia do formato anterior é mantida em freeRGBBackupV1 no armazenamento local do aplicativo. A importação aceita arquivos antigos e novos. Exportações novas incluem ajustes por dispositivo e canal, sem depender da ordem de detecção.
+Perfis antigos de dez grupos são migrados automaticamente, preservando vínculos habilitados, efeitos, brilho e atalhos. Uma cópia do formato anterior é mantida em freeRGBBackupV1 no armazenamento local do aplicativo. A correção de canais que ficaram sem configuração na versão seguinte recebe uma cópia em freeRGBBackupV2. Cada canal passa a registrar se sua ativação veio do padrão, de um vínculo antigo ou de uma escolha explícita do usuário. A importação aceita arquivos antigos e novos. Exportações novas incluem ajustes por dispositivo e canal, sem depender da ordem de detecção.
 
 ### Teste manual
 
@@ -53,7 +53,7 @@ O reconhecimento de um HID confirma o identificador e a interface. O K95 passa t
 
 O suporte SMBus depende do driver oficial assinado [PawnIO](https://pawnio.eu/), uma instalação separada no Windows. O app continua independente do OpenRGB e do iCUE. A biblioteca PawnIOLib.dll é distribuída ao lado do executável e o módulo oficial AMD SmbusPIIX4 0.2.12 está incorporado. Mantenha a DLL ao mover o executável.
 
-A instalação do driver exige autorização do usuário e administrador. Neste computador, o PawnIO oficial 2.2.0 foi instalado com autorização explícita. Abra o FreeRGB como administrador para acesso à RAM e à placa-mãe. A descoberta consulta buffers de identificação e retoma automaticamente os vínculos salvos.
+A instalação do driver exige autorização do usuário e administrador. Neste computador, o PawnIO oficial 2.2.0 foi instalado com autorização explícita. A versão release pede administrador automaticamente para acesso à RAM e à placa-mãe. Confirme a solicitação do Windows ao iniciar. A descoberta consulta buffers de identificação e retoma automaticamente os vínculos salvos.
 
 O instalador oficial PawnIO não oferece uma opção de pasta. Seus arquivos ficam em Program Files e no local de driver definido pelo Windows. O aplicativo portátil FreeRGB e a biblioteca podem ficar no disco D. Essa dependência de sistema é separada da localização do app.
 
@@ -81,7 +81,7 @@ Requisitos para compilar no Windows x64: Rust estável MSVC, ferramentas C++ do 
 .\build.cmd --release --locked
 ```
 
-Execute também `node --test tools/test-discovery.cjs tools/test-model.cjs` para validar descoberta inicial, reconexão, serialização e adiamento durante edição. Com Cargo no PATH, use `cargo test --locked` para testar os relatórios HID e o isolamento de falhas. Execute `target\debug\FreeRGB.exe --autoteste` após `cargo build --locked` para testar a interface e a comunicação com o Rust, com resultado em `autoteste.log`. O argumento `--diagnostico` grava `diagnostico.json` no diretório de trabalho, com as interfaces e a disponibilidade de áudio. Esses testes não enviam cores ou alternam mute.
+Após compilar release, `python tools/check-manifest.py` verifica a permissão solicitada pelo executável sem executá-lo. Execute também `node --test tools/test-discovery.cjs tools/test-model.cjs` para validar descoberta inicial, reconexão, serialização e adiamento durante edição. Com Cargo no PATH, use `cargo test --locked` para testar os relatórios HID e o isolamento de falhas. Execute `target\debug\FreeRGB.exe --autoteste` após `cargo build --locked` para testar a interface e a comunicação com o Rust, com resultado em `autoteste.log`. O argumento `--diagnostico` grava `diagnostico.json` no diretório de trabalho, com as interfaces e a disponibilidade de áudio. Esses testes não enviam cores ou alternam mute.
 
 ### Referências técnicas
 

@@ -36,10 +36,11 @@ test('transport changes keep the same channel preferences',()=>{
  assert.equal(p.channels['a/rgb'].e,1)
  assert.equal(p.channels['a/rgb'].enabled,false)
 })
-test('legacy profile migration preserves custom target bindings and disabled outputs',()=>{
+test('legacy profile migration preserves custom target bindings and off flags',()=>{
  const old={...model.profile('Antigo'),items:Array.from({length:10},()=>model.settings())}
  delete old.devices;delete old.channels
  old.items[7].color='#fedcba';old.items[7].e=1;old.items[7].b=42
+ old.items[0].on=false
  const state=model.load(JSON.stringify({profiles:[old],current:0,keys:[1,2,3,4],links:{native:7}}))
  model.ensure(state.profiles[0],[device('a','native'),device('b','unbound')])
  assert.equal(state.profiles[0].channels['a/rgb'].color,'#fedcba')
@@ -47,7 +48,7 @@ test('legacy profile migration preserves custom target bindings and disabled out
  assert.equal(state.profiles[0].devices.a.e,1)
  assert.equal(state.profiles[0].channels['a/rgb'].b,100)
  assert.equal(state.profiles[0].channels['a/rgb'].enabled,true)
- assert.equal(state.profiles[0].channels['b/rgb'].enabled,false)
+ assert.equal(state.profiles[0].channels['b/rgb'].on,false)
  assert.equal(state.keys[0],1)
 })
 test('both old and new profile exports remain importable',()=>{
@@ -58,7 +59,47 @@ test('both old and new profile exports remain importable',()=>{
  const old={...p,items:Array.from({length:10},()=>model.settings())}
  const imported=model.decode(JSON.stringify({profiles:[old]}))[0]
  model.ensure(imported,[device('a')])
- assert.equal(imported.channels['a/rgb'].enabled,false)
+ assert.equal(imported.channels['a/rgb'].enabled,true)
+})
+test('new primary channels follow the profile and alternate routes stay disabled',()=>{
+ const p=model.profile('Teste')
+ const d=device('ram')
+ d.outputs.push({id:'ram/alternate',key:'alternate',enabled:false,legacyIndex:null})
+ model.ensure(p,[d])
+ assert.equal(p.channels['ram/rgb'].enabled,true)
+ assert.equal(p.channels['ram/alternate'].enabled,false)
+})
+test('a channel left unconfigured by the previous migration is recovered',()=>{
+ const p=model.profile('Teste')
+ p.devices.ram=model.settings()
+ p.channels['ram/rgb']={...model.settings(),enabled:false}
+ model.ensure(p,[device('ram')])
+ assert.equal(p.channels['ram/rgb'].enabled,true)
+ assert.equal(p.channels['ram/rgb'].enabledSource,'default')
+})
+test('explicitly disabled channels stay disabled after rediscovery and serialization',()=>{
+ const p=model.profile('Teste')
+ p.devices.ram=model.settings()
+ p.channels['ram/rgb']={...model.settings(),enabled:false,enabledSource:'user'}
+ const restored=model.decode(JSON.stringify({profiles:[p]}))[0]
+ model.ensure(restored,[device('ram')])
+ assert.equal(restored.channels['ram/rgb'].enabled,false)
+})
+test('repair does not override an explicitly switched-off device',()=>{
+ const p=model.profile('Teste')
+ p.devices.ram={...model.settings(),on:false}
+ p.channels['ram/rgb']={...model.settings(),enabled:false}
+ model.ensure(p,[device('ram')])
+ assert.equal(p.channels['ram/rgb'].enabled,false)
+})
+test('a disabled channel with a previous explicit binding is not silently re-enabled',()=>{
+ const p=model.profile('Teste')
+ p.devices.ram=model.settings()
+ p.legacyLinks={native:3}
+ p.channels['ram/rgb']={...model.settings(),enabled:false}
+ model.ensure(p,[device('ram','native')])
+ assert.equal(p.channels['ram/rgb'].enabled,false)
+ assert.equal(p.channels['ram/rgb'].enabledSource,'legacy')
 })
 test('an unknown device from another PC receives independent defaults',()=>{
  const p=model.profile('Teste')

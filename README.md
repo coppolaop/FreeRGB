@@ -1,2 +1,86 @@
 # FreeRGB
-Um projeto open-source para controladores de RGB unificados
+
+Aplicativo desktop para Windows x64 com Tauri 2, Rust e interface local em HTML, CSS e JavaScript. O executável contém a interface. O aplicativo usa WebView2, HID e as APIs do Windows. Não exige OpenRGB, iCUE, Python, Node.js, navegador aberto ou servidor local.
+
+## Primeira execução
+
+1. Abra `target\release\FreeRGB.exe` ou `FreeRGB.cmd`. O lançador prefere a versão release e tenta compilar uma versão de desenvolvimento se não houver executável.
+2. Escolha o perfil, o efeito e o brilho. Os dez cartões iniciais representam o inventário cadastrado. A prévia é ilustrativa.
+3. Em **Configurações → Buscar dispositivos**, confira as saídas. A lista de diagnóstico também pode conter dispositivos sem driver de cor. O aplicativo começa em prévia e retoma vínculos salvos ao buscar.
+4. Selecione o grupo que deve controlar cada saída. A aplicação é imediata. Evite usar dois controladores de iluminação simultaneamente para o mesmo dispositivo.
+5. Remova o vínculo para parar de transmitir. Para apagar os LEDs, primeiro desligue a iluminação do grupo enquanto ele estiver vinculado. Ao sair, o dispositivo pode manter a última cor. O aplicativo não grava perfis no firmware.
+
+### Teste manual
+
+Em **Configurações → Buscar dispositivos → Testar luzes**, selecione uma saída ou todas. Não é preciso criar vínculos. Escolha uma cor para mantê-la até parar ou pressione **Iniciar sequência** para quatro etapas de quatro segundos cada (vermelho, verde, azul e violeta). Pressione **Parar** ou feche o diálogo para encerrar. A sequência usa brilho moderado próprio, mesmo quando o perfil está apagado. O teste não altera o perfil salvo.
+
+O perfil volta a controlar as saídas vinculadas. Saídas sem vínculo podem manter a última cor. Ao interromper o controle do mouse ou headset, o FreeRGB solicita a volta ao modo de hardware. O H115i agrupa os LEDs da bomba e do radiador. Testar uma parte pode apagar a outra se ela estiver sem vínculo.
+
+### Cobertura
+
+Validação visual mais recente informada pelo usuário em 26/12/2026: teclado K95, mouse, RAM, duas ML140 e ventoinhas ligadas à placa-mãe funcionaram. As quatro ventoinhas da placa-mãe aparentam compartilhar um canal. A iluminação da bomba está fisicamente defeituosa e não pode ser validada visualmente. A GPU ainda precisa de validação após a revisão do controlador.
+
+| Componente | Integração |
+| --- | --- |
+| Corsair K95 RGB Platinum ABNT2 (1B1C:1B2D) | Funcionamento visual confirmado após correção da inicialização |
+| H115i RGB Platinum (1B1C:0C17) | Saída HID experimental para a bomba, grupo Water cooler |
+| 2 × ML140 PRO RGB ligadas ao H115i | Segunda saída do H115i, grupo Radiador |
+| Dark Core RGB Pro SE (1B1C:1B7E) | Slipstream 0A3E com respostas positivas aos quatro comandos de cor. USB direto experimental |
+| Virtuoso RGB Wireless SE (1B1C:0A3D) | USB direto e Slipstream 0A3E experimentais, sem confirmação física. Acorde o headset antes de buscar. O modo de controle de cor pode afetar o indicador do microfone |
+| RTX 4070 Gaming X Trio (10DE:2786, 1462:5136) | Identificação exata por PCI e controle por NVAPI I2C, porta 1. Removida a exigência de leitura de cores, que este controlador não oferece. Envio inclui brilho. Aguarda teste visual manual |
+| B450 AORUS M e quatro RS120 nos conectores ARGB da placa-mãe | Controle conjunto confirmado. Agora oferece tudo junto, ARGB 1, ARGB 2 e LEDs da placa/RGB. A separação dos conectores aguarda teste manual |
+| 4 × Vengeance RGB Pro DDR4 CMW32GX4M4C3000C15 | Quatro módulos identificados com CRC válido. Envio revisado com modo direto para protocolo 4 ou superior, incluindo CRC e alternativa por palavras. Firmware antigo recebe efeito e buffer de cores. Aguarda novo teste manual |
+
+Dispositivos expostos pela Iluminação Dinâmica do Windows (LampArray) podem ser vinculados a qualquer grupo. Nenhuma saída LampArray apareceu na máquina de teste. Um canal compartilhado recebe um único efeito. As duas saídas do H115i compartilham a transmissão. Ao vincular somente uma, os LEDs da outra recebem preto. O protocolo pressupõe quatro LEDs por ML140 e 16 na bomba. Não há comandos de rotação ou de configuração de refrigeração.
+
+O reconhecimento de um HID confirma o identificador e a interface. O K95 passa temporariamente para modo de software quando recebe a primeira cor. Ao remover o vínculo, fechar o teste sem vínculo ou encerrar o app, o FreeRGB solicita a restauração do modo de hardware. A configuração é volátil e não grava macros ou perfis no firmware. Os botões especiais precisam de validação nesse modo.
+
+### Driver para RAM e placa-mãe
+
+O suporte SMBus depende do driver oficial assinado [PawnIO](https://pawnio.eu/), uma instalação separada no Windows. O app continua independente do OpenRGB e do iCUE. A biblioteca PawnIOLib.dll é distribuída ao lado do executável e o módulo oficial AMD SmbusPIIX4 0.2.12 está incorporado. Mantenha a DLL ao mover o executável.
+
+A instalação do driver exige autorização do usuário e administrador. Neste computador, o PawnIO oficial 2.2.0 foi instalado com autorização explícita. Abra o FreeRGB como administrador e use Buscar dispositivos. A busca não transmite cores, mas seleciona barramentos e consulta buffers de identificação dos controladores.
+
+O instalador oficial PawnIO não oferece uma opção de pasta. Seus arquivos ficam em Program Files e no local de driver definido pelo Windows. O aplicativo portátil FreeRGB e a biblioteca podem ficar no disco D. Essa dependência de sistema é separada da localização do app.
+
+Os quatro módulos podem ser vinculados ao mesmo grupo Memória RAM. O envio direto distribui a paleta entre dez LEDs por módulo. Na B450 AORUS M, a saída RGB + ARGB continua controlando o conjunto. As saídas ARGB 1 e ARGB 2 usam inicialmente os setores 7 e 8 do mapa genérico, ainda sem confirmação específica dos conectores desta placa. A saída LEDs da placa e RGB controla os outros setores. Se houver vínculo global e individual, o individual tem prioridade. As configurações antigas permanecem válidas.
+
+Use Testar luzes para identificar cada conector sem precisar conferir os cabos. Ventoinhas que compartilham um canal continuam com o mesmo efeito. As transferências do controlador são feitas em pares de setores. O FreeRGB mantém o último estado enviado ao setor vizinho. No primeiro envio, um vizinho que ainda não foi configurado pelo aplicativo pode apagar. O firmware anterior à versão 4 usa o caminho de efeito e buffer de cores, cuja aparência depende do firmware.
+
+## Perfis, efeitos e botões
+
+O aplicativo salva as configurações no armazenamento local do WebView2. O brilho individual multiplica o brilho global. Cada grupo pode seguir a iluminação global ou usar cor fixa, onda arco-íris, respiração, ciclo de cores ou piscar. A velocidade é compartilhada.
+
+Em **Botões e atalhos**, atribua F1 a F12 ou clique em Executar. Os atalhos globais continuam com sua função original e ficam suspensos durante a edição em uma caixa de diálogo. O aplicativo usa a entrada e a saída multimídia padrão do Windows. Defina o Virtuoso como padrão para controlar o mute dele. Botões dedicados que não emitem essas teclas não são remapeados. Mantenha o aplicativo aberto durante o uso.
+
+### Importar perfis da antiga interface web
+
+O navegador antigo e o aplicativo usam armazenamentos separados. Se você salvou perfis na versão anterior, encerre o servidor antigo e execute `node tools/export-legacy.cjs` na raiz. Abra http://127.0.0.1:8765/ no mesmo perfil do navegador antigo e baixe o JSON. Esse utilitário opcional serve uma página local uma vez e encerra. Os dados ficam no navegador até o download.
+
+Em **Perfis → Importar perfis**, escolha o JSON. Os perfis são acrescentados com nomes únicos. Os atalhos e vínculos atuais são preservados. Os vínculos da antiga API não são compatíveis. Use **Exportar perfis** para backups.
+
+## Desenvolvimento
+
+Requisitos para compilar no Windows x64: Rust estável MSVC, ferramentas C++ do Visual Studio, Windows SDK e WebView2. O lançador de compilação usa o Rust em `.deps` quando presente ou o toolchain do PATH.
+
+```powershell
+.\build.cmd --release --locked
+```
+
+Com Cargo no PATH, use `cargo test --locked` para testar os relatórios HID e o isolamento de falhas. Execute `target\debug\FreeRGB.exe --autoteste` após `cargo build --locked` para testar a interface e a comunicação com o Rust, com resultado em `autoteste.log`. O argumento `--diagnostico` grava `diagnostico.json` no diretório de trabalho, com as interfaces e a disponibilidade de áudio. Esses testes não enviam cores ou alternam mute.
+
+### Referências técnicas
+
+- [Tauri 2, comandos Rust](https://v2.tauri.app/develop/calling-rust/)
+- [Microsoft LampArray](https://learn.microsoft.com/en-us/uwp/api/windows.devices.lights.lamparray)
+- [Relatórios de iluminação de teclados Corsair, ckb-next](https://github.com/ckb-next/ckb-next/blob/master/src/daemon/led_keyboard.c)
+- [Protocolo Hydro Platinum, liquidctl](https://github.com/liquidctl/liquidctl/blob/main/liquidctl/driver/hydro_platinum.py)
+- [Receptor USB e canais de periféricos, OpenLinkHub](https://github.com/jurkovic-nikola/OpenLinkHub/blob/main/src/devices/headsetdongle/headsetdongle.go)
+- [Dark Core Pro SE, OpenLinkHub](https://github.com/jurkovic-nikola/OpenLinkHub/blob/main/src/devices/darkcorergbproseW/darkcorergbproseW.go)
+- [Virtuoso SE, OpenLinkHub](https://github.com/jurkovic-nikola/OpenLinkHub/blob/main/src/devices/virtuosoSEW/virtuosoSEW.go)
+- [Identificação de GPUs MSI V2](https://github.com/CalcProgrammer1/OpenRGB/blob/master/Controllers/MSIGPUController/MSIGPUv2Controller/MSIGPUv2ControllerDetect.cpp)
+- [Sequência de cor e ausência de leitura de cores MSI V2](https://github.com/CalcProgrammer1/OpenRGB/blob/master/Controllers/MSIGPUController/MSIGPUv2Controller/RGBController_MSIGPUv2.cpp)
+- [Protocolo K95 e inicialização](https://github.com/CalcProgrammer1/OpenRGB/blob/master/Controllers/CorsairPeripheralController/CorsairPeripheralController.cpp)
+- [Controlador Corsair DRAM](https://github.com/CalcProgrammer1/OpenRGB/blob/master/Controllers/CorsairDRAMController/CorsairDRAMController.cpp)
+- [Módulos oficiais PawnIO](https://github.com/namazso/PawnIO.Modules)
+- [RGB Fusion 2 SMBus e lista de placas](https://github.com/CalcProgrammer1/OpenRGB/blob/master/Controllers/GigabyteRGBFusion2SMBusController/GigabyteRGBFusion2SMBusControllerDetect.cpp)

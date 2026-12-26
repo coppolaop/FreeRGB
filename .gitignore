@@ -1,0 +1,6 @@
+.deps/
+__pycache__/
+*.log
+/target/
+/gen/
+/diagnostico.json

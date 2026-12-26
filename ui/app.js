@@ -21,7 +21,7 @@ const escape=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"',
 const options=(list,index)=>list.map((v,i)=>`<option value="${i}" ${index===i?'selected':''}>${escape(v)}</option>`).join('')
 const toggle=(on,code,label)=>`<input class="switch" aria-label="${label}" type="checkbox" ${on?'checked':''} onchange="${code};save()">`
 const range=(obj,key,label)=>`<div class="row"><span class="label" style="color:inherit">${icon(key==='b'?6:4)}${label}</span><b>${obj[key]}%</b></div><input aria-label="${label}" type="range" min="${key==='b'?0:1}" value="${obj[key]}" oninput="edit.${key}=+this.value;this.previousElementSibling.lastChild.textContent=this.value+'%';save()">`
-let inventory=[],failures={},generation=0
+let inventory=[],failures={},generation=0,scanning=false,sending=false
 const linked=key=>connected&&key in state.links&&!(key in failures)
 let edit
 function save(){localStorage.freeRGB=JSON.stringify(state);syncShortcuts()}
@@ -37,7 +37,7 @@ function draw(){
  const nav=i=>`<button title="${pages[i]}" class="${page===i?'active':''}" onclick="go(${i})">${icon(i)}<span>${pages[i]}</span></button>`
  $('nav').innerHTML=[0,1,2,3].map(nav).join('')
  $('footer').innerHTML=nav(4)
- $('header').innerHTML=`<h1>${pages[page]}</h1><div class="actions"><button onclick="go(4)" title="Controladores nativos"><span style="color:${active?'#13b680':'#e8a336'}">●</span>${active?active+(active===1?' vínculo':' vínculos'):'Modo prévia'}</button><select aria-label="Perfil ativo" onchange="choose(+this.value)">${options(state.profiles.map(x=>x.name),state.current)}</select></div>`
+ $('header').innerHTML=`<h1>${pages[page]}</h1><div class="actions"><button onclick="go(4)" title="Controladores nativos"><span style="color:${active?'#13b680':'#e8a336'}">●</span>${scanning?'Detectando…':active?active+(active===1?' vínculo':' vínculos'):'Modo prévia'}</button><select aria-label="Perfil ativo" onchange="choose(+this.value)">${options(state.profiles.map(x=>x.name),state.current)}</select></div>`
  let html=''
  if(!page)html=`<div class="hero"><article><div class="row"><span class="label">${icon(7)} Iluminação global</span>${toggle(p.on,'p.on=this.checked','Iluminação global')}</div><h2>${effects[p.e]}</h2><button onclick="editor(-1)"><span class="actions"><span class="dot" style="${[1,2,4].includes(p.e)?'background:'+p.color:''}"></span>Editar efeito</span>${icon(5)}</button>${range(p,'b','Brilho')}</article>${art('hero',-1)}</div>`
  if(page<2){
@@ -49,9 +49,9 @@ function draw(){
  }
  if(page===2)html='<button class="primary" onclick="rename(-1)">+ Novo perfil</button>'+state.profiles.map((a,i)=>`<div class="panel row"><div><h3>${escape(a.name)}</h3><p>${effects[a.e]} · ${a.b}%</p></div><div class="actions"><button onclick="rename(${i})">Renomear</button><button onclick="choose(${i})" class="${a===p?'active':''}">${a===p?'Ativo':'Ativar'}</button></div></div>`).join('')
  if(page===3)html='<p>Atalhos globais do Windows enquanto o painel estiver aberto. A tecla mantém sua função original. Para botões extras, atribua a tecla correspondente no software do periférico. O áudio usa os dispositivos padrão do Windows.</p>'+['Próximo perfil','Alternar iluminação','Silenciar microfone','Silenciar saída de áudio'].map((a,i)=>`<div class="panel row"><h3>${a}</h3><div class="actions"><select aria-label="${a}" onchange="bindKey(${i},+this.value)">${options(['Desativado',...Array.from({length:12},(_,j)=>'F'+(j+1))],state.keys[i])}</select><button onclick="run(${i})">Executar</button></div></div>`).join('')
- if(page===4)html=`<div class="panel"><h2>Controladores nativos</h2><p style="margin:14px 0">Busque os dispositivos conectados. RAM e placa-mãe precisam do driver PawnIO oficial e de acesso como administrador. Consulte o diagnóstico abaixo. Vincular uma saída aplica o efeito atual. A busca restaura os vínculos salvos. Para o H115i, vincule a bomba e o radiador, pois os LEDs não vinculados desse conjunto ficam apagados durante o controle.</p><button class="primary" onclick="scan(this)">${connected?'Atualizar':'Buscar dispositivos'}</button></div>`+targets.map((t,i)=>`<div class="panel row"><div><b>${escape(t)}</b>${failures[t]?'<p style="color:#bc3648">'+escape(failures[t])+'</p>':''}</div><select onchange="link(${i},+this.value-1)">${options(['Sem vínculo',...devices.map(d=>d[1]+' · '+d[2])],(state.links[t]??-1)+1)}</select></div>`).join('')
+ if(page===4)html=`<div class="panel"><h2>Controladores nativos</h2><p style="margin:14px 0">Os dispositivos são detectados automaticamente ao abrir o aplicativo e quando a conexão muda. RAM e placa-mãe precisam do driver PawnIO oficial e de acesso como administrador. Consulte o diagnóstico abaixo. Vincular uma saída aplica o efeito atual. Os vínculos salvos são restaurados automaticamente. Para o H115i, vincule a bomba e o radiador, pois os LEDs não vinculados desse conjunto ficam apagados durante o controle.</p><p role="status">${scanning?'Detectando dispositivos…':'Detecção automática ativa'}</p></div>`+targets.map((t,i)=>`<div class="panel row"><div><b>${escape(t)}</b>${failures[t]?'<p style="color:#bc3648">'+escape(failures[t])+'</p>':''}</div><select onchange="link(${i},+this.value-1)">${options(['Sem vínculo',...devices.map(d=>d[1]+' · '+d[2])],(state.links[t]??-1)+1)}</select></div>`).join('')
  if(page===2)html+='<div class="panel actions"><button onclick="document.querySelector(\'#import\').click()">Importar perfis</button><input id="import" type="file" accept=".json" hidden onchange="importProfiles(this.files[0])"><button onclick="exportProfiles()">Exportar perfis</button></div>'
- if(page===4&&targets.length)html='<div class="panel row"><div><h3>Teste de iluminação</h3><p>Escolha uma saída e controle as cores sem editar o perfil.</p></div><button class="primary" onclick="testDialog()">Testar luzes</button></div>'+html
+ if(page===4&&targets.length)html='<div class="panel row"><div><h3>Teste de iluminação</h3><p>Escolha uma saída e controle as cores sem editar o perfil.</p></div><button class="primary" '+(scanning?'disabled':'')+' onclick="testDialog()">Testar luzes</button></div>'+html
  if(page===4&&inventory.length)html+='<h2 class="bar">Diagnóstico</h2>'+inventory.map(x=>'<p class="panel">'+escape(x)+'</p>').join('')
  $('section').innerHTML=html
 }
@@ -98,11 +98,6 @@ async function run(i){
  else if(i===1){p.on=!p.on;save();draw()}
  else try{toast((i===2?'Microfone':'Áudio')+(await api(i===2?'mic':'sound')?' silenciado':' ativado'))}catch{toast('Dispositivo de áudio indisponível')}
 }
-async function scan(btn){
- btn.disabled=true;connected=false;targets=[];failures={};generation++
- try{const result=await api('scan');targets=result.targets;inventory=result.inventory;connected=!!targets.length;if(!connected)toast('Nenhum LED disponível')}catch{toast('Falha na busca nativa')}
- lastFrame='';draw()
-}
 function link(i,v){
  const key=targets[i]
  delete failures[key]
@@ -141,7 +136,7 @@ function endTest(message='Teste interrompido.'){
 }
 function testStep(i,auto=false){
  clearTimeout(nextStep)
- if(!connected)return endTest('Conexão perdida. Atualize a lista de dispositivos.')
+ if(!connected||scanning)return endTest('Reconectando automaticamente. Aguarde a detecção dos dispositivos.')
  const index=+$('#testTarget').value
  const selected=index===targets.length?[...targets]:[targets[index]]
  trial={i,auto,selected,waiting:true}
@@ -204,7 +199,7 @@ async function tick(){
  el.style.filter+=' url("data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"><filter id="c"><feColorMatrix values="'+matrix+'"/></filter></svg>')+'#c")'
  }else if(!b)el.style.filter='grayscale(1) brightness(.5)'
  })
- if(connected){
+ if(connected&&!scanning&&!discovery.pending){
  const frame={}
  for(const key of targets)if(linked(key))frame[key]=palette(effect(state.links[key],t))
  const current=trial
@@ -213,22 +208,25 @@ async function tick(){
  if(json!==lastFrame){
   const request=generation
   lastFrame=json
+  sending=true
   try{
    const errors=await api('frame',frame)
    testResponse(current,errors)
    if(request===generation&&Object.keys(errors).length){
     Object.assign(failures,errors)
+    discovery.retry()
     if(!modal.open)draw()
     toast('Falha em uma saída. Consulte Configurações.')
    }
   }catch{
    if(request===generation){
-    endTest('Comunicação interrompida. Busque os dispositivos novamente.')
+    endTest('Comunicação interrompida. A reconexão será automática.')
     connected=false;targets=[]
+    discovery.retry()
     if(!modal.open)draw()
     toast('Falha de comunicação com o aplicativo.')
    }
-  }
+  }finally{sending=false}
  }
  }
  setTimeout(tick,80)
@@ -243,4 +241,21 @@ async function syncShortcuts(){
  }
 }
 window.freeRGBShortcut=i=>{if(!modal.open)run(i)}
-draw();tick();syncShortcuts()
+const discovery=new DeviceDiscovery({
+ scan:()=>api('scan'),
+ changed:()=>api('devices_changed'),
+ busy:()=>modal.open||sending,
+ onBegin:()=>{scanning=true;generation++;if(!modal.open)draw()},
+ onResult:result=>{
+  targets=result.targets;inventory=result.inventory;failures={}
+  connected=!!targets.length;lastFrame=''
+ },
+ onError:()=>{
+  connected=false;targets=[]
+  inventory=['Não foi possível detectar os dispositivos. Uma nova tentativa será feita automaticamente.']
+ },
+ onEnd:()=>{scanning=false;lastFrame='';if(!modal.open)draw()}
+})
+draw();tick();syncShortcuts();discovery.start()
+window.addEventListener('focus',()=>discovery.check())
+window.addEventListener('beforeunload',()=>discovery.stop())

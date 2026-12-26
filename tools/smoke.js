@@ -2,6 +2,8 @@
  const invoke=window.__TAURI__.core.invoke
  let result='OK'
  try{
+  discovery.stop()
+  await discovery.pending
   const check=(condition,message)=>{if(!condition)throw Error(message)}
   check(document.querySelectorAll('.card').length===10,'inventário')
   let error=''
@@ -25,8 +27,10 @@
   check(invalid,'validação de quadro')
   document.querySelector('footer button').click()
   check(document.querySelector('.panel button'),'configurações')
-  const devices=await invoke('scan')
+  const devices={targets:[...targets],inventory:[...inventory]}
   check(Array.isArray(devices.targets),'USB')
+  check(devices.targets.length>0,'detecção automática ao abrir')
+  check(!document.querySelector('[onclick="scan(this)"]'),'busca manual removida')
   // Exercise the manual controls without transmitting anything to the real hardware.
   const frames=[]
   api=async(action,frame)=>{

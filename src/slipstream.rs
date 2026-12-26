@@ -14,6 +14,8 @@ struct Peripheral {
 pub struct Receiver {
     device: HidDevice,
     peers: Vec<Peripheral>,
+    wireless: bool,
+    known: Vec<(u8, u16)>,
 }
 
 // Direct mouse USB uses an unnumbered HID report. Audio and the
@@ -145,6 +147,8 @@ impl Receiver {
                 scan.targets.push(name.into());
                 ports.push(Self {
                     device,
+                    wireless: false,
+                    known: vec![],
                     peers: vec![Peripheral {
                         name,
                         endpoint: 8,
@@ -172,6 +176,7 @@ impl Receiver {
             .map_err(|e| scan.inventory.push(format!("Slipstream indisponível: {e}")))
             .ok()?;
         let mut peers = Vec::new();
+        let mut known = Vec::new();
         for endpoint in 9..=12 {
             let port = Transport {
                 dev: &device,
@@ -185,6 +190,7 @@ impl Receiver {
                 HEADSET => "Virtuoso RGB Wireless SE · Slipstream",
                 _ => continue,
             };
+            known.push((endpoint, pid));
             if scan
                 .targets
                 .iter()
@@ -205,7 +211,28 @@ impl Receiver {
                 active: false,
             });
         }
-        Some(Self { device, peers })
+        Some(Self {
+            device,
+            peers,
+            wireless: true,
+            known,
+        })
+    }
+    pub fn changed(&self) -> bool {
+        if !self.wireless {
+            return false;
+        }
+        let port = Transport {
+            dev: &self.device,
+            mouse_usb: false,
+        };
+        let found: Vec<_> = (9..=12)
+            .filter_map(|endpoint| {
+                let pid = port.identify(endpoint).ok()?;
+                matches!(pid, MOUSE | HEADSET).then_some((endpoint, pid))
+            })
+            .collect();
+        found != self.known
     }
     pub fn apply(&mut self, frame: &Frame, failures: &mut Failures) {
         for peer in &mut self.peers {

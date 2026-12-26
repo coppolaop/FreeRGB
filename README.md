@@ -6,13 +6,19 @@ Aplicativo desktop para Windows x64 com Tauri 2, Rust e interface local em HTML,
 
 1. Abra `target\release\FreeRGB.exe` ou `FreeRGB.cmd`. O lançador prefere a versão release e tenta compilar uma versão de desenvolvimento se não houver executável.
 2. Escolha o perfil, o efeito e o brilho. Os dez cartões iniciais representam o inventário cadastrado. A prévia é ilustrativa.
-3. Em **Configurações → Buscar dispositivos**, confira as saídas. A lista de diagnóstico também pode conter dispositivos sem driver de cor. O aplicativo começa em prévia e retoma vínculos salvos ao buscar.
+3. A detecção começa automaticamente ao abrir. Em **Configurações**, confira as saídas e o diagnóstico. Os vínculos salvos são retomados assim que a detecção termina.
 4. Selecione o grupo que deve controlar cada saída. A aplicação é imediata. Evite usar dois controladores de iluminação simultaneamente para o mesmo dispositivo.
 5. Remova o vínculo para parar de transmitir. Para apagar os LEDs, primeiro desligue a iluminação do grupo enquanto ele estiver vinculado. Ao sair, o dispositivo pode manter a última cor. O aplicativo não grava perfis no firmware.
 
+### Detecção automática
+
+O aplicativo detecta os controladores ao abrir e verifica mudanças nas interfaces HID a cada cinco segundos. O receptor sem fio é consultado a cada trinta segundos para identificar dispositivos que acordaram ou desligaram sem reconectar o USB. A detecção completa só se repete quando houver mudança, falha de comunicação ou ausência de controladores. Uma falha tem nova tentativa após quinze segundos. Sem dispositivos, o intervalo é de trinta segundos.
+
+Os perfis e vínculos ficam preservados. As atualizações aguardam o fim de testes e diálogos de edição. Os dispositivos já vinculados voltam ao efeito do perfil ativo automaticamente. Atribuir uma saída nova a um grupo continua sendo uma configuração do usuário.
+
 ### Teste manual
 
-Em **Configurações → Buscar dispositivos → Testar luzes**, selecione uma saída ou todas. Não é preciso criar vínculos. Escolha uma cor para mantê-la até parar ou pressione **Iniciar sequência** para quatro etapas de quatro segundos cada (vermelho, verde, azul e violeta). Pressione **Parar** ou feche o diálogo para encerrar. A sequência usa brilho moderado próprio, mesmo quando o perfil está apagado. O teste não altera o perfil salvo.
+Em **Configurações → Testar luzes**, selecione uma saída ou todas. Não é preciso criar vínculos. Escolha uma cor para mantê-la até parar ou pressione **Iniciar sequência** para quatro etapas de quatro segundos cada (vermelho, verde, azul e violeta). Pressione **Parar** ou feche o diálogo para encerrar. A sequência usa brilho moderado próprio, mesmo quando o perfil está apagado. O teste não altera o perfil salvo.
 
 O perfil volta a controlar as saídas vinculadas. Saídas sem vínculo podem manter a última cor. Ao interromper o controle do mouse ou headset, o FreeRGB solicita a volta ao modo de hardware. O H115i agrupa os LEDs da bomba e do radiador. Testar uma parte pode apagar a outra se ela estiver sem vínculo.
 
@@ -26,7 +32,7 @@ Validação visual mais recente informada pelo usuário em 26/12/2026: teclado K
 | H115i RGB Platinum (1B1C:0C17) | Saída HID experimental para a bomba, grupo Water cooler |
 | 2 × ML140 PRO RGB ligadas ao H115i | Segunda saída do H115i, grupo Radiador |
 | Dark Core RGB Pro SE (1B1C:1B7E) | Slipstream 0A3E com respostas positivas aos quatro comandos de cor. USB direto experimental |
-| Virtuoso RGB Wireless SE (1B1C:0A3D) | USB direto e Slipstream 0A3E experimentais, sem confirmação física. Acorde o headset antes de buscar. O modo de controle de cor pode afetar o indicador do microfone |
+| Virtuoso RGB Wireless SE (1B1C:0A3D) | USB direto e Slipstream 0A3E experimentais, sem confirmação física. A detecção acompanha a conexão do headset sem fio. O modo de controle de cor pode afetar o indicador do microfone |
 | RTX 4070 Gaming X Trio (10DE:2786, 1462:5136) | Identificação exata por PCI e controle por NVAPI I2C, porta 1. Removida a exigência de leitura de cores, que este controlador não oferece. Envio inclui brilho. Aguarda teste visual manual |
 | B450 AORUS M e quatro RS120 nos conectores ARGB da placa-mãe | Controle conjunto confirmado. Agora oferece tudo junto, ARGB 1, ARGB 2 e LEDs da placa/RGB. A separação dos conectores aguarda teste manual |
 | 4 × Vengeance RGB Pro DDR4 CMW32GX4M4C3000C15 | Quatro módulos identificados com CRC válido. Envio revisado com modo direto para protocolo 4 ou superior, incluindo CRC e alternativa por palavras. Firmware antigo recebe efeito e buffer de cores. Aguarda novo teste manual |
@@ -39,7 +45,7 @@ O reconhecimento de um HID confirma o identificador e a interface. O K95 passa t
 
 O suporte SMBus depende do driver oficial assinado [PawnIO](https://pawnio.eu/), uma instalação separada no Windows. O app continua independente do OpenRGB e do iCUE. A biblioteca PawnIOLib.dll é distribuída ao lado do executável e o módulo oficial AMD SmbusPIIX4 0.2.12 está incorporado. Mantenha a DLL ao mover o executável.
 
-A instalação do driver exige autorização do usuário e administrador. Neste computador, o PawnIO oficial 2.2.0 foi instalado com autorização explícita. Abra o FreeRGB como administrador e use Buscar dispositivos. A busca não transmite cores, mas seleciona barramentos e consulta buffers de identificação dos controladores.
+A instalação do driver exige autorização do usuário e administrador. Neste computador, o PawnIO oficial 2.2.0 foi instalado com autorização explícita. Abra o FreeRGB como administrador para acesso à RAM e à placa-mãe. A descoberta consulta buffers de identificação e retoma automaticamente os vínculos salvos.
 
 O instalador oficial PawnIO não oferece uma opção de pasta. Seus arquivos ficam em Program Files e no local de driver definido pelo Windows. O aplicativo portátil FreeRGB e a biblioteca podem ficar no disco D. Essa dependência de sistema é separada da localização do app.
 
@@ -67,7 +73,7 @@ Requisitos para compilar no Windows x64: Rust estável MSVC, ferramentas C++ do 
 .\build.cmd --release --locked
 ```
 
-Com Cargo no PATH, use `cargo test --locked` para testar os relatórios HID e o isolamento de falhas. Execute `target\debug\FreeRGB.exe --autoteste` após `cargo build --locked` para testar a interface e a comunicação com o Rust, com resultado em `autoteste.log`. O argumento `--diagnostico` grava `diagnostico.json` no diretório de trabalho, com as interfaces e a disponibilidade de áudio. Esses testes não enviam cores ou alternam mute.
+Execute também `node --test tools/test-discovery.cjs` para validar descoberta inicial, reconexão, serialização e adiamento durante edição. Com Cargo no PATH, use `cargo test --locked` para testar os relatórios HID e o isolamento de falhas. Execute `target\debug\FreeRGB.exe --autoteste` após `cargo build --locked` para testar a interface e a comunicação com o Rust, com resultado em `autoteste.log`. O argumento `--diagnostico` grava `diagnostico.json` no diretório de trabalho, com as interfaces e a disponibilidade de áudio. Esses testes não enviam cores ou alternam mute.
 
 ### Referências técnicas
 

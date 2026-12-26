@@ -6,7 +6,7 @@ mod smbus;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::Manager;
 use windows::{
@@ -30,6 +30,8 @@ struct Scan {
 
 #[derive(Default)]
 struct Controllers {
+    topology: Vec<String>,
+    last_wireless_check: Option<Instant>,
     internal: Option<smbus::Internal>,
     gpu: Option<msi::Gpu>,
     usb: corsair::Usb,
@@ -76,6 +78,7 @@ impl Controllers {
         Ok(())
     }
     fn discover(&mut self) -> Scan {
+        let topology = hid_topology().unwrap_or_default();
         let mut result = Scan::default();
         self.lamps.clear();
         self.usb.discover(&mut result);
@@ -86,8 +89,37 @@ impl Controllers {
                 .inventory
                 .push(format!("Iluminação Dinâmica indisponível: {err}"));
         }
+        self.topology = topology;
+        self.last_wireless_check = Some(Instant::now());
         result
     }
+}
+
+fn hid_topology() -> Result<Vec<String>, String> {
+    let api = hidapi::HidApi::new().map_err(|e| e.to_string())?;
+    let mut paths: Vec<_> = api
+        .device_list()
+        .map(|d| d.path().to_string_lossy().into_owned())
+        .collect();
+    paths.sort();
+    Ok(paths)
+}
+
+#[tauri::command]
+async fn devices_changed(state: tauri::State<'_, Mutex<Controllers>>) -> Result<bool, String> {
+    let topology = hid_topology()?;
+    let mut controllers = state.lock().unwrap();
+    if topology != controllers.topology {
+        return Ok(true);
+    }
+    if controllers
+        .last_wireless_check
+        .is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+    {
+        controllers.last_wireless_check = Some(Instant::now());
+        return Ok(controllers.usb.receiver.iter().any(|r| r.changed()));
+    }
+    Ok(false)
 }
 
 #[tauri::command]
@@ -103,6 +135,10 @@ async fn frame(
 ) -> Result<Failures, String> {
     if frame.values().any(|v| v.is_empty() || v.len() > 512) {
         return Err("Paleta inválida".into());
+    }
+    // Automated UI tests exercise discovery but never drive physical LEDs.
+    if cfg!(debug_assertions) && std::env::args().any(|s| s == "--autoteste") {
+        return Ok(Failures::new());
     }
     let _com = Apartment::init()?;
     let mut controllers = state.lock().unwrap();
@@ -256,6 +292,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             scan,
+            devices_changed,
             frame,
             shortcuts,
             mic,

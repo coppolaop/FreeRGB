@@ -27,7 +27,8 @@ function art(type,id){
  else if(type==='cooler')shape=fan(66,59,.49)+fan(168,59,.49)+'<path d="M22 90Q64 161 200 108M32 90Q70 147 200 99" fill="none" stroke="#161620" stroke-width="7"/>'+rect(174,68,68,66,metal,15)+rect(181,75,54,52,rgb,13)+rect(185,79,46,44,hub,10)
  else if(type==='keyboard')shape=group('translate(4 47) skewY(-7) skewX(7)',rect(0,0,240,86,metal)+rect(5,4,230,2,rgb)+rect(5,14,230,62,rgb)+repeat(100,i=>rect(5+i%20*11.5,14+12.4*Math.floor(i/20),10.6,11.5,'#12121b',1))+rect(57,64,70,11))
  else if(type==='mouse')shape=group('translate(130 69) rotate(24)',rect(-42,-62,84,127,metal,38)+rect(-37,-55,74,115,rgb,34)+rect(-34,-56,68,112,hub,30)+rect(-2,-60,4,55)+rect(-5,-44,10,25,rgb)+circle(9,rgb,0,26))
- else shape='<path d="M75 89V65A55 53 0 0 1 185 65V89" stroke="#252530" stroke-width="14" fill="none"/>'+repeat(2,i=>group('translate('+(73+i*114)+' 94) rotate('+(i?-15:15)+')',rect(-26,-35,52,73,metal,18)+circle(23,rgb)+circle(20,hub)))
+ else if(type==='headset')shape='<path d="M75 89V65A55 53 0 0 1 185 65V89" stroke="#252530" stroke-width="14" fill="none"/>'+repeat(2,i=>group('translate('+(73+i*114)+' 94) rotate('+(i?-15:15)+')',rect(-26,-35,52,73,metal,18)+circle(23,rgb)+circle(20,hub)))
+ else shape=rect(64,18,132,105,metal,20)+rect(74,28,112,85,rgb,15)+rect(79,33,102,75,hub,12)+circle(18,rgb,130,69)
  return `<svg class="art" data-id="${id}" viewBox="${box}" aria-hidden="true"><defs>
  <linearGradient id="${k}m" x2=".6" y2="1"><stop stop-color="#565962"/><stop offset=".34" stop-color="#191b25"/><stop offset=".76" stop-color="#33343d"/><stop offset="1" stop-color="#0c0d14"/></linearGradient>
  <linearGradient id="${k}r">${repeat(8,i=>`<stop offset="${i/7}" stop-color="hsl(${180+i*38},100%,62%)"/>`)}</linearGradient>

@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod corsair;
+mod inventory;
 mod msi;
 mod slipstream;
 mod smbus;
@@ -26,6 +27,7 @@ type Keys = Arc<Mutex<[u8; 4]>>;
 struct Scan {
     targets: Vec<String>,
     inventory: Vec<String>,
+    devices: Vec<inventory::Device>,
 }
 
 #[derive(Default)]
@@ -65,11 +67,13 @@ impl Controllers {
             DeviceInformation::FindAllAsyncAqsFilter(&LampArray::GetDeviceSelector()?)?.join()?;
         for i in 0..devices.Size()? {
             let item = devices.GetAt(i)?;
-            let name = format!("{} · Windows {}", item.Name()?, i + 1);
+            let name = item.Name()?.to_string();
+            let key = format!("windows:{}", item.Id()?);
             if let Ok(lamp) = LampArray::FromIdAsync(&item.Id()?)?.join() {
                 if lamp.LampCount()? > 0 {
-                    self.lamps.insert(name.clone(), lamp);
-                    result.targets.push(name);
+                    self.lamps.insert(key.clone(), lamp);
+                    result.targets.push(key.clone());
+                    result.devices.push(inventory::Device::windows(key, name));
                     continue;
                 }
             }
@@ -89,6 +93,7 @@ impl Controllers {
                 .inventory
                 .push(format!("Iluminação Dinâmica indisponível: {err}"));
         }
+        result.devices.extend(inventory::describe(&result.targets));
         self.topology = topology;
         self.last_wireless_check = Some(Instant::now());
         result

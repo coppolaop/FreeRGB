@@ -5,20 +5,28 @@ Aplicativo desktop para Windows x64 com Tauri 2, Rust e interface local em HTML,
 ## Primeira execução
 
 1. Abra `target\release\FreeRGB.exe` ou `FreeRGB.cmd`. O lançador prefere a versão release e tenta compilar uma versão de desenvolvimento se não houver executável.
-2. Escolha o perfil, o efeito e o brilho. Os dez cartões iniciais representam o inventário cadastrado. A prévia é ilustrativa.
+2. Escolha o perfil, o efeito e o brilho. A visão geral mostra somente os controladores RGB reconhecidos neste computador. As ilustrações representam tipos de dispositivo.
 3. A detecção começa automaticamente ao abrir. Em **Configurações**, confira as saídas e o diagnóstico. Os vínculos salvos são retomados assim que a detecção termina.
-4. Selecione o grupo que deve controlar cada saída. A aplicação é imediata. Evite usar dois controladores de iluminação simultaneamente para o mesmo dispositivo.
-5. Remova o vínculo para parar de transmitir. Para apagar os LEDs, primeiro desligue a iluminação do grupo enquanto ele estiver vinculado. Ao sair, o dispositivo pode manter a última cor. O aplicativo não grava perfis no firmware.
+4. Habilite o controle no cartão do dispositivo. No editor, escolha Todo o dispositivo ou um canal específico. Os canais também podem ser habilitados individualmente em Configurações.
+5. Para apagar os LEDs, desligue a iluminação do dispositivo. Para parar de transmitir, desative seus canais em Configurações. Ao sair, o dispositivo pode manter a última cor. O aplicativo não grava perfis no firmware.
 
 ### Detecção automática
 
 O aplicativo detecta os controladores ao abrir e verifica mudanças nas interfaces HID a cada cinco segundos. O receptor sem fio é consultado a cada trinta segundos para identificar dispositivos que acordaram ou desligaram sem reconectar o USB. A detecção completa só se repete quando houver mudança, falha de comunicação ou ausência de controladores. Uma falha tem nova tentativa após quinze segundos. Sem dispositivos, o intervalo é de trinta segundos.
 
-Os perfis e vínculos ficam preservados. As atualizações aguardam o fim de testes e diálogos de edição. Os dispositivos já vinculados voltam ao efeito do perfil ativo automaticamente. Atribuir uma saída nova a um grupo continua sendo uma configuração do usuário.
+Os perfis ficam preservados. As atualizações aguardam o fim de testes e diálogos de edição. Dispositivos com controle habilitado voltam ao efeito do perfil ativo automaticamente. Dispositivos novos aparecem reconhecidos, com o controle desativado até serem habilitados.
+
+### Inventário e perfis
+
+A interface recebe nomes, tipos, identificadores e canais dos controladores detectados. Não existe uma lista fixa de componentes na visão geral. Em outro computador, aparecem apenas os dispositivos compatíveis reconhecidos nesse computador. Um H115i aparece como um dispositivo com canais de bomba e ventoinhas. A RAM é agrupada por controlador e barramento, com a quantidade de módulos detectada. Os canais RGB/ARGB da placa-mãe ficam no cartão da placa.
+
+Um dispositivo desconectado desaparece da lista, mas seus ajustes ficam salvos por identificador. Ao reconectar ou trocar a ordem da detecção, os efeitos continuam associados ao dispositivo correto. Dispositivos de Iluminação Dinâmica usam o identificador fornecido pelo Windows. Modelos sem controlador compatível não são apresentados como controláveis.
+
+Perfis antigos de dez grupos são migrados automaticamente, preservando vínculos habilitados, efeitos, brilho e atalhos. Uma cópia do formato anterior é mantida em freeRGBBackupV1 no armazenamento local do aplicativo. A importação aceita arquivos antigos e novos. Exportações novas incluem ajustes por dispositivo e canal, sem depender da ordem de detecção.
 
 ### Teste manual
 
-Em **Configurações → Testar luzes**, selecione uma saída ou todas. Não é preciso criar vínculos. Escolha uma cor para mantê-la até parar ou pressione **Iniciar sequência** para quatro etapas de quatro segundos cada (vermelho, verde, azul e violeta). Pressione **Parar** ou feche o diálogo para encerrar. A sequência usa brilho moderado próprio, mesmo quando o perfil está apagado. O teste não altera o perfil salvo.
+Em **Configurações → Testar luzes**, selecione uma saída ou todas. Não é preciso habilitar previamente o controle. Escolha uma cor para mantê-la até parar ou pressione **Iniciar sequência** para quatro etapas de quatro segundos cada (vermelho, verde, azul e violeta). Pressione **Parar** ou feche o diálogo para encerrar. A sequência usa brilho moderado próprio, mesmo quando o perfil está apagado. O teste não altera o perfil salvo.
 
 O perfil volta a controlar as saídas vinculadas. Saídas sem vínculo podem manter a última cor. Ao interromper o controle do mouse ou headset, o FreeRGB solicita a volta ao modo de hardware. O H115i agrupa os LEDs da bomba e do radiador. Testar uma parte pode apagar a outra se ela estiver sem vínculo.
 
@@ -29,15 +37,15 @@ Validação visual mais recente informada pelo usuário em 26/12/2026: teclado K
 | Componente | Integração |
 | --- | --- |
 | Corsair K95 RGB Platinum ABNT2 (1B1C:1B2D) | Funcionamento visual confirmado após correção da inicialização |
-| H115i RGB Platinum (1B1C:0C17) | Saída HID experimental para a bomba, grupo Water cooler |
-| 2 × ML140 PRO RGB ligadas ao H115i | Segunda saída do H115i, grupo Radiador |
+| H115i RGB Platinum (1B1C:0C17) | Canal de iluminação da bomba no cartão do H115i |
+| 2 × ML140 PRO RGB ligadas ao H115i | Canal RGB das ventoinhas no cartão do H115i |
 | Dark Core RGB Pro SE (1B1C:1B7E) | Slipstream 0A3E com respostas positivas aos quatro comandos de cor. USB direto experimental |
 | Virtuoso RGB Wireless SE (1B1C:0A3D) | USB direto e Slipstream 0A3E experimentais, sem confirmação física. A detecção acompanha a conexão do headset sem fio. O modo de controle de cor pode afetar o indicador do microfone |
 | RTX 4070 Gaming X Trio (10DE:2786, 1462:5136) | Identificação exata por PCI e controle por NVAPI I2C, porta 1. Removida a exigência de leitura de cores, que este controlador não oferece. Envio inclui brilho. Aguarda teste visual manual |
 | B450 AORUS M e quatro RS120 nos conectores ARGB da placa-mãe | Controle conjunto confirmado. Agora oferece tudo junto, ARGB 1, ARGB 2 e LEDs da placa/RGB. A separação dos conectores aguarda teste manual |
 | 4 × Vengeance RGB Pro DDR4 CMW32GX4M4C3000C15 | Quatro módulos identificados com CRC válido. Envio revisado com modo direto para protocolo 4 ou superior, incluindo CRC e alternativa por palavras. Firmware antigo recebe efeito e buffer de cores. Aguarda novo teste manual |
 
-Dispositivos expostos pela Iluminação Dinâmica do Windows (LampArray) podem ser vinculados a qualquer grupo. Nenhuma saída LampArray apareceu na máquina de teste. Um canal compartilhado recebe um único efeito. As duas saídas do H115i compartilham a transmissão. Ao vincular somente uma, os LEDs da outra recebem preto. O protocolo pressupõe quatro LEDs por ML140 e 16 na bomba. Não há comandos de rotação ou de configuração de refrigeração.
+Dispositivos expostos pela Iluminação Dinâmica do Windows (LampArray) aparecem com o nome informado pelo Windows e têm seus próprios controles. Nenhuma saída LampArray apareceu na máquina de teste. Um canal compartilhado recebe um único efeito. As duas saídas do H115i compartilham a transmissão. Ao vincular somente uma, os LEDs da outra recebem preto. O protocolo pressupõe quatro LEDs por ML140 e 16 na bomba. Não há comandos de rotação ou de configuração de refrigeração.
 
 O reconhecimento de um HID confirma o identificador e a interface. O K95 passa temporariamente para modo de software quando recebe a primeira cor. Ao remover o vínculo, fechar o teste sem vínculo ou encerrar o app, o FreeRGB solicita a restauração do modo de hardware. A configuração é volátil e não grava macros ou perfis no firmware. Os botões especiais precisam de validação nesse modo.
 
@@ -49,13 +57,13 @@ A instalação do driver exige autorização do usuário e administrador. Neste 
 
 O instalador oficial PawnIO não oferece uma opção de pasta. Seus arquivos ficam em Program Files e no local de driver definido pelo Windows. O aplicativo portátil FreeRGB e a biblioteca podem ficar no disco D. Essa dependência de sistema é separada da localização do app.
 
-Os quatro módulos podem ser vinculados ao mesmo grupo Memória RAM. O envio direto distribui a paleta entre dez LEDs por módulo. Na B450 AORUS M, a saída RGB + ARGB continua controlando o conjunto. As saídas ARGB 1 e ARGB 2 usam inicialmente os setores 7 e 8 do mapa genérico, ainda sem confirmação específica dos conectores desta placa. A saída LEDs da placa e RGB controla os outros setores. Se houver vínculo global e individual, o individual tem prioridade. As configurações antigas permanecem válidas.
+Os módulos reconhecidos ficam no cartão de memória, com um canal próprio para cada módulo. O envio direto distribui a paleta entre dez LEDs por módulo. Na B450 AORUS M, a saída RGB + ARGB continua controlando o conjunto. As saídas ARGB 1 e ARGB 2 usam inicialmente os setores 7 e 8 do mapa genérico, ainda sem confirmação específica dos conectores desta placa. A saída LEDs da placa e RGB controla os outros setores. Se os canais conjunto e individual estiverem habilitados, o individual tem prioridade. As configurações antigas permanecem válidas.
 
 Use Testar luzes para identificar cada conector sem precisar conferir os cabos. Ventoinhas que compartilham um canal continuam com o mesmo efeito. As transferências do controlador são feitas em pares de setores. O FreeRGB mantém o último estado enviado ao setor vizinho. No primeiro envio, um vizinho que ainda não foi configurado pelo aplicativo pode apagar. O firmware anterior à versão 4 usa o caminho de efeito e buffer de cores, cuja aparência depende do firmware.
 
 ## Perfis, efeitos e botões
 
-O aplicativo salva as configurações no armazenamento local do WebView2. O brilho individual multiplica o brilho global. Cada grupo pode seguir a iluminação global ou usar cor fixa, onda arco-íris, respiração, ciclo de cores ou piscar. A velocidade é compartilhada.
+O aplicativo salva as configurações no armazenamento local do WebView2. O brilho individual multiplica o brilho global. Cada dispositivo pode seguir a iluminação global ou usar cor fixa, onda arco-íris, respiração, ciclo de cores ou piscar. A velocidade é compartilhada.
 
 Em **Botões e atalhos**, atribua F1 a F12 ou clique em Executar. Os atalhos globais continuam com sua função original e ficam suspensos durante a edição em uma caixa de diálogo. O aplicativo usa a entrada e a saída multimídia padrão do Windows. Defina o Virtuoso como padrão para controlar o mute dele. Botões dedicados que não emitem essas teclas não são remapeados. Mantenha o aplicativo aberto durante o uso.
 
@@ -73,7 +81,7 @@ Requisitos para compilar no Windows x64: Rust estável MSVC, ferramentas C++ do 
 .\build.cmd --release --locked
 ```
 
-Execute também `node --test tools/test-discovery.cjs` para validar descoberta inicial, reconexão, serialização e adiamento durante edição. Com Cargo no PATH, use `cargo test --locked` para testar os relatórios HID e o isolamento de falhas. Execute `target\debug\FreeRGB.exe --autoteste` após `cargo build --locked` para testar a interface e a comunicação com o Rust, com resultado em `autoteste.log`. O argumento `--diagnostico` grava `diagnostico.json` no diretório de trabalho, com as interfaces e a disponibilidade de áudio. Esses testes não enviam cores ou alternam mute.
+Execute também `node --test tools/test-discovery.cjs tools/test-model.cjs` para validar descoberta inicial, reconexão, serialização e adiamento durante edição. Com Cargo no PATH, use `cargo test --locked` para testar os relatórios HID e o isolamento de falhas. Execute `target\debug\FreeRGB.exe --autoteste` após `cargo build --locked` para testar a interface e a comunicação com o Rust, com resultado em `autoteste.log`. O argumento `--diagnostico` grava `diagnostico.json` no diretório de trabalho, com as interfaces e a disponibilidade de áudio. Esses testes não enviam cores ou alternam mute.
 
 ### Referências técnicas
 

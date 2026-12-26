@@ -4,55 +4,66 @@
  try{
   discovery.stop()
   await discovery.pending
-  const check=(condition,message)=>{if(!condition)throw Error(message)}
-  check(document.querySelectorAll('.card').length===10,'inventário')
-  let error=''
-  window.addEventListener('error',e=>error=e.message)
-  document.querySelector('.card').click()
-  if(error)throw Error(error)
-  check(document.querySelector('dialog').open,'editor')
-  document.querySelector('dialog').close()
-  document.querySelectorAll('nav button')[2].click()
-  check(document.querySelector('#import'),'perfis')
-  const profiles=decodeProfiles(JSON.stringify(state))
-  check(profiles.length===state.profiles.length,'importação')
-  let rejected=false
-  try{decodeProfiles('{"profiles":[{}]}')}catch{rejected=true}
-  check(rejected,'validação')
-  check(palette({e:1,b:.5,c:[200,40,0]})[0].join()==='100,20,0','brilho')
-  check(palette({e:0,b:1,h:0}).length===48,'onda')
+  const check=(value,message)=>{if(!value)throw Error(message)}
+  const detected=structuredClone(devices)
+  check(document.querySelectorAll('.card').length===detected.length,'inventário corresponde à detecção')
+  check(!document.querySelector('[onclick="scan(this)"]'),'sem busca manual')
   check(Object.keys(await invoke('frame',{frame:{}})).length===0,'quadro vazio')
   let invalid=false
   try{await invoke('frame',{frame:{test:[]}})}catch{invalid=true}
   check(invalid,'validação de quadro')
-  document.querySelector('footer button').click()
-  check(document.querySelector('.panel button'),'configurações')
-  const devices={targets:[...targets],inventory:[...inventory]}
-  check(Array.isArray(devices.targets),'USB')
-  check(devices.targets.length>0,'detecção automática ao abrir')
-  check(!document.querySelector('[onclick="scan(this)"]'),'busca manual removida')
-  // Exercise the manual controls without transmitting anything to the real hardware.
+  // Simulate a different computer. Nothing below may persist or reach real LEDs.
+  save=()=>{}
   const frames=[]
-  api=async(action,frame)=>{
-   if(action==='frame')frames.push(structuredClone(frame))
-   return {}
-  }
-  targets=['Simulado A','Simulado B']
-  connected=true
-  draw()
+  api=async(action,frame)=>{if(action==='frame')frames.push(structuredClone(frame));return {}}
+  const fixture=(id,name,kind,category,enabled)=>({
+   id,name,vendor:'Fabricante de teste',kind,category,
+   outputs:[{id:id+'/rgb',key:id,name:'Canal RGB',enabled,legacyIndex:null}]
+  })
+  const a=fixture('Simulado A','Teclado de outro computador','keyboard','peripheral',true)
+  const b=fixture('Simulado B','Fita RGB de outro computador','generic','other',false)
+  state={version:2,profiles:[profile('Teste automatizado')],current:0,keys:[0,0,0,0]}
+  const detect=list=>{discovery.onResult({devices:list,inventory:[]});draw()}
+  detect([a,b])
+  check(document.querySelectorAll('.card').length===2,'lista dinâmica em outro computador')
+  check(document.querySelectorAll('[data-device-id="Simulado A"]').length===1,'identificador de dispositivo')
+  check(!document.querySelector('section').textContent.includes('K95'),'nenhum modelo fixo')
+  p.channels['Simulado A/rgb'].color='#123456'
+  detect([b,a])
+  check(p.channels['Simulado A/rgb'].color==='#123456','ajustes não trocam de dispositivo')
+  detect([])
+  check(document.querySelectorAll('.card').length===0,'remoção ao desconectar')
+  check(document.querySelector('section').textContent.includes('Nenhum dispositivo'),'estado vazio')
+  detect([a])
+  check(document.querySelectorAll('.card').length===1,'reconexão')
+  check(p.channels['Simulado A/rgb'].color==='#123456','ajustes preservados')
+  document.querySelector('.card').click()
+  check(modal.open,'editor')
+  const select=document.querySelector('dialog select[aria-label="Canal"]')
+  select.value='1';select.dispatchEvent(new Event('change'))
+  check(edit===p.channels['Simulado A/rgb'],'edição do canal')
+  editor(0)
+  const effectSelect=document.querySelector('dialog select[aria-label="Efeito"]')
+  effectSelect.value='2';effectSelect.dispatchEvent(new Event('change'))
+  check(p.devices[a.id].e===1&&p.channels[a.outputs[0].id].e===-1,'efeito do dispositivo alcança seus canais')
+  await new Promise(resolve=>{modal.addEventListener('close',resolve,{once:true});modal.close()})
+  go(2)
+  check(document.querySelector('#import'),'importação disponível')
+  check(decodeProfiles(JSON.stringify(state)).length===1,'exportação de perfil dinâmico')
+  detect([a,b]);go(4)
   document.querySelector('.panel button').click()
-  check(modal.open&&!trial,'aguarda início manual')
+  check(modal.open&&!trial,'teste aguarda início manual')
   document.querySelector('#sequence').click()
-  await new Promise(resolve=>setTimeout(resolve,400))
-  check(frames.some(f=>f['Simulado A']?.[0][0]===140&&!f['Simulado B']),'saída individual')
+  await new Promise(r=>setTimeout(r,400))
+  check(frames.some(f=>f['Simulado A']?.[0][0]===140&&!f['Simulado B']),'teste individual')
   document.querySelector('#stopTest').click()
-  check(!trial,'interromper')
+  check(!trial,'interrupção')
   document.querySelector('#testTarget').value='2'
   document.querySelectorAll('.swatches button')[2].click()
-  await new Promise(resolve=>setTimeout(resolve,400))
+  await new Promise(r=>setTimeout(r,400))
   check(frames.some(f=>f['Simulado A']?.[0][2]===140&&f['Simulado B']?.[0][2]===140),'todas as saídas')
-  modal.close()
-  result+=' '+JSON.stringify(devices)
- }catch(e){result=String(e)}
+  await new Promise(resolve=>{modal.addEventListener('close',resolve,{once:true});modal.close()})
+  result+=' '+JSON.stringify({devices:detected.map(d=>({name:d.name,outputs:d.outputs.length}))})
+ }catch(error){result=String(error)}
  await invoke('smoke_result',{result})
 })()

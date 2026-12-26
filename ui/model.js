@@ -1,0 +1,83 @@
+// Profile compatibility data is independent of the currently detected inventory.
+const RGBModel=(()=>{
+ const settings=(e=-1,color='#795aff',b=100)=>({on:true,e,color,b})
+ const profile=(name,e=0,color='#795aff')=>({name,on:true,e,color,b:85,s:50,devices:{},channels:{}})
+ const own=(object,key)=>Object.prototype.hasOwnProperty.call(object,key)
+ function ensure(p,devices){
+  for(const d of devices){
+   const fresh=!own(p.devices,d.id)
+   if(fresh)p.devices[d.id]=settings()
+   for(const out of d.outputs){
+    if(own(p.channels,out.id))continue
+    let value=settings(),enabled=false
+    if(p.legacyItems){
+     const index=p.legacyLinks?.[out.key]??out.legacyIndex
+     if(Number.isInteger(index)&&p.legacyItems[index])value={...p.legacyItems[index]}
+     if(p.legacyLinks)enabled=own(p.legacyLinks,out.key)
+    }
+    p.channels[out.id]={...value,enabled}
+   }
+   if(fresh&&p.legacyItems&&d.outputs.length){
+    const values=d.outputs.map(out=>p.channels[out.id])
+    const common=values[0]
+    if(values.every(v=>v.e===common.e&&v.color===common.color&&v.b===common.b)){
+     Object.assign(p.devices[d.id],{e:common.e,color:common.color,b:common.b})
+     for(const v of values){v.e=-1;v.b=100}
+    }
+   }
+  }
+ }
+ const validInt=(n,min,max)=>Number.isInteger(n)&&n>=min&&n<=max
+ function cleanSettings(value,min=-1){
+  if(!value||typeof value.on!=='boolean'||!validInt(value.e,min,4)||typeof value.color!=='string'||!/^#[a-f0-9]{6}$/i.test(value.color)||!validInt(value.b,0,100))throw Error('Ajuste inválido')
+  return {on:value.on,e:value.e,color:value.color,b:value.b}
+ }
+ function record(value,channel){
+  if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length>2048)throw Error('Registro inválido')
+  return Object.fromEntries(Object.entries(value).map(([id,v])=>{
+   if(!id||id.length>4096||['__proto__','constructor','prototype'].includes(id))throw Error('Identificador inválido')
+   const s=cleanSettings(v)
+   if(channel){
+    if(typeof v.enabled!=='boolean')throw Error('Canal inválido')
+    s.enabled=v.enabled
+   }
+   return [id,s]
+  }))
+ }
+ function normalize(p,legacyLinks=null){
+  const result={...cleanSettings(p,0),name:p.name,s:p.s,devices:{},channels:{}}
+  if(typeof p.name!=='string'||!p.name.trim()||p.name.length>32||!validInt(p.s,1,100))throw Error('Perfil inválido')
+  if(Array.isArray(p.items)){
+   if(p.items.length!==10)throw Error('Perfil antigo inválido')
+   result.legacyItems=p.items.map(x=>cleanSettings(x))
+   result.legacyLinks=legacyLinks
+  }else{
+   result.devices=record(p.devices,false)
+   result.channels=record(p.channels,true)
+   if(p.legacyItems){
+    if(!Array.isArray(p.legacyItems)||p.legacyItems.length!==10)throw Error('Migração inválida')
+    result.legacyItems=p.legacyItems.map(x=>cleanSettings(x))
+    if(p.legacyLinks)result.legacyLinks=cleanLinks(p.legacyLinks)
+   }
+  }
+  return result
+ }
+ function cleanLinks(links){
+  if(!links||typeof links!=='object'||Array.isArray(links))throw Error('Vínculos inválidos')
+  return Object.fromEntries(Object.entries(links).filter(([key,v])=>key.length<=4096&&validInt(v,0,9)))
+ }
+ function decode(text){
+  const data=JSON.parse(text)
+  if(!Array.isArray(data.profiles)||!validInt(data.profiles.length,1,500))throw Error('Arquivo inválido')
+  return data.profiles.map(p=>normalize(p))
+ }
+ function load(text){
+  if(!text)return {version:2,profiles:[profile('Padrão'),profile('Jogos',2,'#00dcff'),profile('Trabalho',1,'#ffc078')],current:0,keys:[0,0,0,0]}
+  const data=JSON.parse(text)
+  const legacy=data.version!==2?cleanLinks(data.links||{}):null
+  if(!Array.isArray(data.profiles)||!data.profiles.length||data.profiles.length>500)throw Error('Perfis inválidos')
+  return {version:2,profiles:data.profiles.map(p=>normalize(p,legacy)),current:validInt(data.current,0,data.profiles.length-1)?data.current:0,
+   keys:Array.isArray(data.keys)&&data.keys.length===4&&data.keys.every(k=>validInt(k,0,12))?data.keys:[0,0,0,0]}
+ }
+ return {profile,ensure,load,decode,settings}
+})()

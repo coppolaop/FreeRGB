@@ -12,10 +12,16 @@
   let invalid=false
   try{await invoke('frame',{frame:{test:[]}})}catch{invalid=true}
   check(invalid,'validação de quadro')
+  for(const command of ['mic','sound']){
+   let blocked=false
+   try{await invoke(command)}catch{blocked=true}
+   check(blocked,'autoteste bloqueia alterações de áudio: '+command)
+  }
   // Simulate a different computer. Nothing below may persist or reach real LEDs.
   save=()=>{}
   const frames=[]
-  api=async(action,frame)=>{if(action==='frame')frames.push(structuredClone(frame));return {}}
+  const audioCommands=[]
+  api=async(action,frame)=>{if(action==='frame')frames.push(structuredClone(frame));if(['mic','sound'].includes(action)){audioCommands.push(action);return false}return {}}
   const fixture=(id,name,kind,category,enabled)=>({
    id,name,vendor:'Fabricante de teste',kind,category,
    outputs:[{id:id+'/rgb',key:id,name:'Canal RGB',enabled,legacyIndex:null}]
@@ -62,6 +68,16 @@
   document.querySelectorAll('.swatches button')[2].click()
   await new Promise(r=>setTimeout(r,400))
   check(frames.some(f=>f['Simulado A']?.[0][2]===140&&f['Simulado B']?.[0][2]===140),'todas as saídas')
+  await new Promise(resolve=>{modal.addEventListener('close',resolve,{once:true});modal.close()})
+  const headset=fixture('corsair:virtuoso-se','Virtuoso simulado','headset','peripheral',true)
+  detect([headset]);editor(0)
+  check(document.querySelector('#micMuted').value==='#ff0000','cor padrão mutado')
+  check(document.querySelector('#micUnmuted').value==='#00ff00','cor padrão desmutado')
+  const mutedColor=document.querySelector('#micMuted')
+  mutedColor.value='#123456';mutedColor.dispatchEvent(new Event('input'))
+  check(p.devices[headset.id].microphone.muted==='#123456','editor salva cor de mute')
+  check(microphoneConfig().muted.join(',')==='18,52,86','cor enviada ao Rust em RGB')
+  check(decodeProfiles(JSON.stringify(state))[0].devices[headset.id].microphone.muted==='#123456','exportação preserva indicador')
   await new Promise(resolve=>{modal.addEventListener('close',resolve,{once:true});modal.close()})
   // Exercise cooling UI through an in-memory transport. Native thermal writes
   // are blocked independently in --autoteste, including if this fixture fails.
@@ -118,6 +134,16 @@
   check(state.current===1,'troca suspensa durante redetecção')
   detect([]);window.freeRGBProfileButton(mouse.id)
   check(state.current===1,'evento de periférico desconectado ignorado')
+  check(audioCommands.length===0,'perfis, redetecção, editor e atualizações não alteram áudio')
+  state.keys=[0,0,5,0]
+  window.freeRGBShortcut(2,6)
+  window.freeRGBShortcut(2)
+  check(audioCommands.length===0,'atalho inválido ou enfileirado de outro vínculo ignorado')
+  window.freeRGBShortcut(2,5)
+  check(audioCommands.join(',')==='mic','atalho explícito atual executa uma vez')
+  state.keys[2]=0
+  window.freeRGBShortcut(2,5)
+  check(audioCommands.length===1,'atalho desativado não executa evento antigo')
   result+=' '+JSON.stringify({devices:detected.map(d=>({name:d.name,outputs:d.outputs.length}))})
  }catch(error){result=String(error)}
  await invoke('smoke_result',{result})

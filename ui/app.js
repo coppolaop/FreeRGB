@@ -24,7 +24,22 @@ let edit
 function save(){localStorage.freeRGB=JSON.stringify(state);syncShortcuts()}
 function toast(msg){clearTimeout(timer);$('output').hidden=false;$('output').textContent=msg;timer=setTimeout(()=>$('output').hidden=true,3500)}
 async function api(action,frame){
- return window.__TAURI__.core.invoke(action,frame?{frame}:{})
+ return window.__TAURI__.core.invoke(action,frame?{frame,microphone:microphoneConfig()}:{})
+}
+function microphoneConfig(){
+ const value=p.devices['corsair:virtuoso-se']?.microphone||RGBModel.microphone()
+ const rgb=hex=>[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16))
+ return {enabled:value.enabled,muted:rgb(value.muted),unmuted:rgb(value.unmuted)}
+}
+function setMicrophone(key,value){p.devices['corsair:virtuoso-se'].microphone[key]=value;lastFrame='';save()}
+async function refreshMicrophone(){
+ if(!devices.some(d=>d.id==='corsair:virtuoso-se'))return
+ try{
+  const status=await api('microphone_status')
+  const el=$('#microphoneStatus')
+  if(status.transportError)lastFrame=''
+  if(el)el.textContent=status.buttonError?'Falha no botão do headset: '+status.buttonError:status.transportError?'Falha ao atualizar indicador: '+status.transportError:status.error?'Estado indisponível: '+status.error:status.muted===null?'Aguardando leitura do microfone…':status.muted?'Microfone mutado':'Microfone desmutado'
+ }catch{}
 }
 function go(n){page=n;filter=0;draw();if(n===3)refreshProfileButtons()}
 function choose(i){state.current=i;save();draw()}
@@ -210,12 +225,18 @@ function editor(i,channel=-1){
   Efeito<select aria-label="Efeito" onchange="setEffect(${i},${channel},+this.value-${global?0:1})">${options(global?effects:[inheritance,...effects],edit.e+(global?0:1))}</select>
   ${[1,2,4].includes(edit.e)?'<div class="row">Cor<input type="color" value="'+edit.color+'" oninput="edit.color=this.value;save()"></div>':''}
   ${global?range(edit,'s','Velocidade'):range(edit,'b','Brilho relativo')}
+  ${!global&&d.id==='corsair:virtuoso-se'?microphoneEditor():''}
   <p style="margin-top:20px">Alterações salvas no perfil ${escape(p.name)}.</p><button class="primary" onclick="modal.close()">Concluir</button>`)
  if(!global){
   const select=$('dialog select')
   select.innerHTML=options(['Todo o dispositivo',...d.outputs.map(out=>out.name)],channel+1)
   select.onchange=()=>editor(i,+select.value-1)
  }
+ refreshMicrophone()
+}
+function microphoneEditor(){
+ const value=p.devices['corsair:virtuoso-se'].microphone
+ return `<div class="panel"><div class="row"><h3>Indicador do microfone</h3>${toggle(value.enabled,"setMicrophone('enabled',this.checked)",'Indicador do microfone')}</div><p>A luz acompanha o estado de mute informado pelo Windows, inclusive quando você usa o botão físico. O indicador apenas lê esse estado. As cores são salvas neste perfil e têm brilho próprio, mesmo com a iluminação global apagada. Desative esta opção para apagar o indicador.</p><div class="row"><label for="micMuted">Mutado</label><input id="micMuted" type="color" value="${value.muted}" oninput="setMicrophone('muted',this.value)"></div><div class="row"><label for="micUnmuted">Desmutado</label><input id="micUnmuted" type="color" value="${value.unmuted}" oninput="setMicrophone('unmuted',this.value)"></div><p id="microphoneStatus" role="status">Aguardando leitura do microfone…</p><p>Mantenha o controle do canal do headset habilitado.</p></div>`
 }
 function effect(i,t,out){
  if(i<0)return effectValue(p,p.on?p.b/100:0,t)
@@ -253,7 +274,7 @@ async function tick(){
  for(let i=0;i<devices.length;i++)for(const out of devices[i].outputs)if(controlled(out))frame[out.key]=palette(effect(i,t,out))
  const current=trial
  if(current)for(const key of current.selected)frame[key]=[samples[current.i][1]]
- const json=JSON.stringify(frame)
+ const json=JSON.stringify([frame,microphoneConfig()])
  if(json!==lastFrame){
   const request=generation
   lastFrame=json
@@ -289,7 +310,7 @@ async function syncShortcuts(){
   catch{registered='';toast('Atalhos indisponíveis')}
  }
 }
-window.freeRGBShortcut=i=>{if(!modal.open)run(i)}
+window.freeRGBShortcut=(i,key)=>{if(!modal.open&&Number.isInteger(i)&&i>=0&&i<4&&key>0&&state.keys[i]===key)run(i)}
 window.freeRGBProfileButton=source=>{
  if(modal.open||scanning||trial)return
  const device=devices.find(d=>d.id===source)
@@ -303,6 +324,7 @@ async function refreshProfileButtons(){
  try{profileButtonStatus=await api('profile_button_status');if(page===3&&!modal.open)draw()}catch{}
 }
 setInterval(refreshProfileButtons,1500)
+setInterval(refreshMicrophone,1000)
 const discovery=new DeviceDiscovery({
  scan:()=>api('scan'),
  changed:()=>api('devices_changed'),

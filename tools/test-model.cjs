@@ -6,6 +6,34 @@ vm.createContext(context)
 vm.runInContext(fs.readFileSync('ui/model.js','utf8')+'\nthis.RGBModel=RGBModel',context)
 const model=context.RGBModel
 const device=(id,key=id)=>({id,name:id,outputs:[{id:id+'/rgb',key,name:'RGB',enabled:true,legacyIndex:0}]})
+
+test('Virtuoso microphone colors default on existing profiles and survive export and transport changes',()=>{
+ const p=model.profile('Microfone')
+ const id='corsair:virtuoso-se'
+ p.devices[id]=model.settings()
+ model.ensure(p,[device(id,'USB')])
+ assert.equal(p.devices[id].microphone.muted,'#ff0000')
+ assert.equal(p.devices[id].microphone.unmuted,'#00ff00')
+ p.devices[id].microphone={enabled:false,muted:'#123456',unmuted:'#abcdef'}
+ const imported=model.decode(JSON.stringify({profiles:[p]}))[0]
+ model.ensure(imported,[device(id,'Slipstream')])
+ assert.equal(imported.devices[id].microphone.enabled,false)
+ assert.equal(imported.devices[id].microphone.muted,'#123456')
+ assert.equal(imported.devices[id].microphone.unmuted,'#abcdef')
+ const restored=model.load(JSON.stringify({version:2,profiles:[imported]}))
+ assert.equal(restored.profiles[0].devices[id].microphone.muted,'#123456')
+})
+
+test('invalid imported microphone colors cannot reach the color editor',()=>{
+ const p=model.profile('Inválido')
+ const id='corsair:virtuoso-se'
+ model.ensure(p,[device(id)])
+ p.devices[id].microphone.muted='red'
+ assert.throws(()=>model.decode(JSON.stringify({profiles:[p]})))
+ p.devices[id].microphone.muted='#ff0000'
+ p.devices[id].microphone.enabled='true'
+ assert.throws(()=>model.load(JSON.stringify({version:2,profiles:[p]})))
+})
 test('a fresh install has no predefined hardware',()=>{
  const state=model.load()
  assert.equal(Object.keys(state.profiles[0].devices).length,0)

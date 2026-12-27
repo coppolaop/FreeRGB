@@ -10,6 +10,9 @@ const FANS: &str = "H115i Platinum · ML140 (par)";
 
 #[derive(Default)]
 pub struct Usb {
+    pub microphone: crate::microphone::Monitor,
+    pub microphone_error: Option<String>,
+    pub headset_button_error: Option<String>,
     pub receiver: Vec<crate::slipstream::Receiver>,
     keyboard: Port,
     keyboard_input: crate::profile_buttons::Input,
@@ -174,7 +177,9 @@ impl Usb {
             self.hydro_lighting_initialized = false;
         }
         scan.inventory.extend(found);
-        self.receiver = crate::slipstream::Receiver::discover(&api, scan);
+        self.receiver = crate::slipstream::Receiver::rediscover(
+            &api, scan, std::mem::take(&mut self.receiver),
+        );
         if self.keyboard.path.is_some() {
             scan.targets.push(KB.into())
         }
@@ -184,8 +189,12 @@ impl Usb {
     }
 
     pub fn apply(&mut self, frame: &Frame, failures: &mut crate::Failures) {
+        self.microphone_error = None;
+        // The indicator only observes Windows mute state. HID notifications
+        // must never be translated into microphone mute/unmute commands.
+        self.poll_microphone();
         for receiver in &mut self.receiver {
-            receiver.apply(frame, failures)
+            receiver.apply(frame, failures, self.microphone.color())
         }
         if let Err(error) = self.keyboard(frame) {
             restore_keyboard(&self.keyboard);
@@ -217,6 +226,22 @@ impl Usb {
             receiver.poll_profile_buttons(&mut events);
         }
         events
+    }
+    pub fn poll_microphone(&mut self) {
+        if !self.receiver.iter().any(|r| r.headset_active()) {
+            return;
+        }
+        self.microphone.poll();
+        let color = self.microphone.color();
+        for receiver in &mut self.receiver {
+            if let Err(error) = receiver.refresh_microphone(color) {
+                self.microphone_error = Some(error);
+            }
+        }
+    }
+    pub fn poll_headset_buttons(&mut self) -> Vec<crate::headset_button::Press> {
+        let observation = self.microphone.button_observation();
+        self.receiver.iter_mut().filter_map(|receiver| receiver.poll_headset_button(observation.as_ref())).collect()
     }
     pub fn profile_button_status(&self) -> Vec<serde_json::Value> {
         let mut status = vec![self.keyboard_input.status(self.keyboard.handle.is_some())];

@@ -2,9 +2,12 @@
 mod cooling;
 mod corsair;
 mod inventory;
+mod headset_button;
+mod microphone;
 mod msi;
 mod pawn;
 mod profile_buttons;
+mod shortcut_input;
 mod slipstream;
 mod smbus;
 mod thermal_board;
@@ -143,6 +146,7 @@ async fn scan(state: tauri::State<'_, Mutex<Controllers>>) -> Result<Scan, Strin
 #[tauri::command]
 async fn frame(
     frame: Frame,
+    microphone: Option<microphone::Config>,
     state: tauri::State<'_, Mutex<Controllers>>,
 ) -> Result<Failures, String> {
     if frame.values().any(|v| v.is_empty() || v.len() > 512) {
@@ -154,6 +158,7 @@ async fn frame(
     }
     let _com = Apartment::init()?;
     let mut controllers = state.lock().unwrap();
+    controllers.usb.microphone.config = microphone.unwrap_or_default();
     let mut failures = Failures::new();
     controllers.usb.apply(&frame, &mut failures);
     if let Some(internal) = &mut controllers.internal {
@@ -205,16 +210,46 @@ fn volume(input: bool) -> windows::core::Result<IAudioEndpointVolume> {
     }
 }
 
+#[tauri::command]
+fn microphone_status(state: tauri::State<'_, Mutex<Controllers>>) -> serde_json::Value {
+    let controllers = state.lock().unwrap();
+    let usb = &controllers.usb;
+    let mut status = usb.microphone.status();
+    status["transportError"] = serde_json::json!(usb.microphone_error);
+    status["buttonError"] = serde_json::json!(usb.headset_button_error);
+    status
+}
+
 fn toggle(input: bool) -> Result<bool, String> {
+    if cfg!(debug_assertions) && std::env::args().any(|a| a == "--autoteste") {
+        return Err("Alterações de áudio bloqueadas no autoteste".into());
+    }
     let _com = Apartment::init()?;
     let audio = volume(input).map_err(|e| e.to_string())?;
     unsafe {
         let muted = !audio.GetMute().map_err(|e| e.to_string())?.as_bool();
-        audio
-            .SetMute(muted, std::ptr::null())
-            .map_err(|e| e.to_string())?;
+        set_audio_mute(&audio, muted)?;
         Ok(muted)
     }
+}
+
+fn set_audio_mute(audio: &IAudioEndpointVolume, muted: bool) -> Result<(), String> {
+    if cfg!(debug_assertions) && std::env::args().any(|a| a == "--autoteste") {
+        return Err("Alterações de áudio bloqueadas no autoteste".into());
+    }
+    unsafe { audio.SetMute(muted, std::ptr::null()) }.map_err(|e| e.to_string())
+}
+
+fn headset_button_action(press: headset_button::Press) -> Result<(), String> {
+    let _com = Apartment::init()?;
+    let (source, audio) = microphone::identified_endpoint().map_err(|e| e.to_string())?;
+    let current = unsafe { audio.GetMute() }.map_err(|e| e.to_string())?.as_bool();
+    if let Some(desired) = press.desired(Instant::now(), &source, current) {
+        // The opaque, consumed Press authorizes this one write. It cannot be
+        // constructed by an LED refresh, a mouse click or a capture event.
+        set_audio_mute(&audio, desired)?;
+    }
+    Ok(())
 }
 #[tauri::command]
 async fn mic() -> Result<bool, String> {
@@ -386,6 +421,17 @@ fn startup_set(enabled: bool) -> Result<(), String> {
 
 fn main() {
     let arguments: Vec<_> = std::env::args().collect();
+    if arguments.iter().any(|a| a == "--microphone-input-trace") {
+        if let Err(error) = microphone::input_trace() {
+            let _ = std::fs::write("target/microphone-input-trace-error.txt", error);
+        }
+        return;
+    }
+    if arguments.iter().any(|a| a == "--microphone-diagnostics") {
+        let result = microphone::diagnostics();
+        let _ = std::fs::write("microphone-diagnostics.json", serde_json::to_vec_pretty(&result).unwrap());
+        return;
+    }
     if arguments
         .iter()
         .any(|a| a == "--profile-buttons-diagnostics")
@@ -524,12 +570,24 @@ fn main() {
                   let mut last_trace = Instant::now();
                   loop {
                     let controller_state = handle.state::<Mutex<Controllers>>();
-                    let (events, status) = if let Ok(mut controllers) = controller_state.try_lock() {
+                    let (events, presses, status) = if let Ok(mut controllers) = controller_state.try_lock() {
                         let events = controllers.usb.poll_profile_buttons();
+                        let presses = controllers.usb.poll_headset_buttons();
+                        controllers.usb.poll_microphone();
                         let status = (trace && last_trace.elapsed() >= Duration::from_secs(1))
                             .then(|| controllers.usb.profile_button_status());
-                        (events, status)
-                    } else { (Vec::new(), None) };
+                        (events, presses, status)
+                    } else { (Vec::new(), Vec::new(), None) };
+                    // Preserve microphone state if multiple sources produced
+                    // conflicting intents. No cached action or retry queue.
+                    if presses.len() == 1 {
+                        let result = headset_button_action(presses.into_iter().next().unwrap());
+                        if let Ok(mut controllers) = controller_state.lock() {
+                            controllers.usb.headset_button_error = result.err();
+                            controllers.usb.microphone.invalidate();
+                            controllers.usb.poll_microphone();
+                        }
+                    }
                     if let Some(status) = status {
                         // Opt-in diagnostics contain only connection state and
                         // profile-button counts, never typed keys or raw input.
@@ -546,15 +604,13 @@ fn main() {
                 });
             }
             std::thread::spawn(move || {
-                let mut down = [false; 4];
+                let mut gate = shortcut_input::Gate::default();
                 loop {
                     let bindings = *keys.lock().unwrap();
-                    for (i, key) in bindings.into_iter().enumerate() {
-                        let pressed = key != 0 && unsafe { GetAsyncKeyState(111 + key as i32) } < 0;
-                        if pressed && !down[i] {
-                            let _ = window.eval(&format!("window.freeRGBShortcut?.({i})"));
-                        }
-                        down[i] = pressed;
+                    let pressed = bindings.map(|key| key != 0 && unsafe { GetAsyncKeyState(111 + key as i32) } < 0);
+                    for i in gate.sample(bindings, pressed) {
+                        let key = bindings[i];
+                        let _ = window.eval(&format!("window.freeRGBShortcut?.({i},{key})"));
                     }
                     std::thread::sleep(Duration::from_millis(if bindings == [0; 4] {
                         250
@@ -571,6 +627,7 @@ fn main() {
             frame,
             shortcuts,
             profile_button_status,
+            microphone_status,
             mic,
             sound,
             smoke_result

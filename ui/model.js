@@ -3,10 +3,17 @@ const RGBModel=(()=>{
  const settings=(e=-1,color='#795aff',b=100)=>({on:true,e,color,b})
  const profile=(name,e=0,color='#795aff')=>({name,on:true,e,color,b:85,s:50,devices:{},channels:{}})
  const own=(object,key)=>Object.prototype.hasOwnProperty.call(object,key)
+ const microphone=()=>({enabled:true,muted:'#ff0000',unmuted:'#00ff00'})
+ function cleanMicrophone(value){
+  if(value===undefined)return microphone()
+  if(!value||typeof value.enabled!=='boolean'||!['muted','unmuted'].every(key=>typeof value[key]==='string'&&/^#[a-f0-9]{6}$/i.test(value[key])))throw Error('Indicador do microfone inválido')
+  return {enabled:value.enabled,muted:value.muted,unmuted:value.unmuted}
+ }
  function ensure(p,devices){
   for(const d of devices){
    const fresh=!own(p.devices,d.id)
    if(fresh)p.devices[d.id]=settings()
+   if(d.id==='corsair:virtuoso-se'&&!p.devices[d.id].microphone)p.devices[d.id].microphone=microphone()
    for(const out of d.outputs){
     if(own(p.channels,out.id)){
      const channel=p.channels[out.id]
@@ -44,6 +51,7 @@ const RGBModel=(()=>{
   return Object.fromEntries(Object.entries(value).map(([id,v])=>{
    if(!id||id.length>4096||['__proto__','constructor','prototype'].includes(id))throw Error('Identificador inválido')
    const s=cleanSettings(v)
+   if(!channel&&id==='corsair:virtuoso-se')s.microphone=cleanMicrophone(v.microphone)
    if(channel){
     if(typeof v.enabled!=='boolean')throw Error('Canal inválido')
     s.enabled=v.enabled
@@ -90,5 +98,5 @@ const RGBModel=(()=>{
   return {version:2,profiles:data.profiles.map(p=>normalize(p,legacy)),current:validInt(data.current,0,data.profiles.length-1)?data.current:0,
    keys:Array.isArray(data.keys)&&data.keys.length===4&&data.keys.every(k=>validInt(k,0,12))?data.keys:[0,0,0,0]}
  }
- return {profile,ensure,load,decode,settings}
+ return {profile,ensure,load,decode,settings,microphone,cleanMicrophone}
 })()

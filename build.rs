@@ -17,5 +17,11 @@ fn main() {
                 .is_some_and(|v| v == "debug" || v == "release")
         })
         .unwrap();
-    std::fs::copy("vendor/pawnio/PawnIOLib.dll", profile.join("PawnIOLib.dll")).unwrap();
+    let library = include_bytes!("vendor/pawnio/PawnIOLib.dll");
+    let destination = profile.join("PawnIOLib.dll");
+    // A running portable instance can hold the DLL open. An identical copy
+    // already satisfies the build; do not try to overwrite the loaded file.
+    if std::fs::read(&destination).ok().as_deref() != Some(library.as_slice()) {
+        std::fs::copy("vendor/pawnio/PawnIOLib.dll", destination).unwrap();
+    }
 }

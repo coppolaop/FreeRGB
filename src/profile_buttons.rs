@@ -128,19 +128,39 @@ impl Input {
     // Nonblocking, bounded reads. This handle is a different HID collection
     // from lighting commands, so it cannot consume their replies.
     pub fn poll(&mut self, active: bool) -> u32 {
+        let kind = self.kind;
+        let mut edge = std::mem::take(&mut self.edge);
+        let mut events = 0;
+        let mut reports = 0;
+        self.read_reports(active, |report, fresh| {
+            if let Some(pressed) = kind.pressed(report) {
+                reports += 1;
+                if edge.update(pressed) && !fresh {
+                    events += 1;
+                }
+            }
+        });
+        if active && self.device.is_some() {
+            self.edge = edge;
+        }
+        self.reports += reports;
+        self.events += events as u64;
+        events
+    }
+    pub fn read_reports(&mut self, active: bool, mut receive: impl FnMut(&[u8], bool)) -> bool {
         if !active {
             self.stop();
-            return 0;
+            return false;
         }
         let Some(path) = &self.path else {
             self.error = Some("Interface do botão de perfil não encontrada".into());
-            return 0;
+            return false;
         };
         if self
             .retry
             .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
         {
-            return 0;
+            return false;
         }
         let fresh = self.device.is_none();
         if fresh {
@@ -153,36 +173,34 @@ impl Input {
                 Err(e) => {
                     self.error = Some(e.to_string());
                     self.retry = Some(Instant::now());
-                    return 0;
+                    return false;
                 }
             }
         }
-        let mut events = 0;
+        if fresh {
+            receive(&[], true);
+        }
+        let mut drained = false;
         for _ in 0..64 {
             let mut data = [0; 128];
             match self.device.as_ref().unwrap().read_timeout(&mut data, 0) {
-                Ok(0) => break,
+                Ok(0) => {
+                    drained = true;
+                    break;
+                }
                 Ok(n) => {
-                    if let Some(pressed) = self.kind.pressed(&data[..n]) {
-                        self.reports += 1;
-                        // Drain old input on activation/reconnection. A button
-                        // already held must be released before it can fire again.
-                        if self.edge.update(pressed) && !fresh {
-                            events += 1;
-                        }
-                    }
+                    receive(&data[..n], fresh);
                 }
                 Err(e) => {
                     self.device = None;
                     self.edge = Edge::default();
                     self.error = Some(e.to_string());
                     self.retry = Some(Instant::now());
-                    break;
+                    return false;
                 }
             }
         }
-        self.events += events as u64;
-        events
+        drained
     }
     pub fn status(&self, active: bool) -> serde_json::Value {
         serde_json::json!({"source": self.kind.source(), "active": active,
@@ -220,6 +238,18 @@ pub fn diagnostics() -> Result<serde_json::Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headset_capture_notifications_never_trigger_a_mouse_profile_action() {
+        for selector in 0..=4 {
+            for status in 0..=1 {
+                let mut report = [0; 64];
+                report[..4].copy_from_slice(&[3, selector, 2, status]);
+                assert_eq!(Kind::MouseUsb.pressed(&report), None);
+                assert_eq!(Kind::MouseWireless.pressed(&report), None);
+            }
+        }
+    }
 
     fn k95(down: bool) -> [u8; 64] {
         let mut packet = [0; 64];

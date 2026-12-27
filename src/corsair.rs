@@ -1,4 +1,4 @@
-//! Volatile lighting and H115i thermal commands. No flash writes or key remapping.
+//! Volatile lighting, profile-button input routing and H115i thermal commands.
 use crate::{sample, Frame, Scan};
 use hidapi::{HidApi, HidDevice};
 use std::collections::BTreeSet;
@@ -12,6 +12,7 @@ const FANS: &str = "H115i Platinum · ML140 (par)";
 pub struct Usb {
     pub receiver: Vec<crate::slipstream::Receiver>,
     keyboard: Port,
+    keyboard_input: crate::profile_buttons::Input,
     hydro: Port,
     sequence: u8,
     hydro_lighting_initialized: bool,
@@ -133,6 +134,7 @@ impl Usb {
             return;
         };
         let mut keyboard_path = None;
+        let mut keyboard_info = None;
         let mut hydro_path = None;
         let mut found = BTreeSet::new();
         for d in api.device_list().filter(|d| d.vendor_id() == 0x1b1c) {
@@ -151,7 +153,8 @@ impl Usb {
                         .to_ascii_lowercase()
                         .contains("mi_01") =>
                 {
-                    keyboard_path = Some(d.path().to_owned())
+                    keyboard_path = Some(d.path().to_owned());
+                    keyboard_info = Some(d);
                 }
                 0x0c17 => hydro_path = Some(d.path().to_owned()),
                 _ => {}
@@ -161,6 +164,11 @@ impl Usb {
             restore_keyboard(&self.keyboard);
         }
         self.keyboard.update_path(keyboard_path);
+        if let Some(info) = keyboard_info {
+            self.keyboard_input.discover(&api, info);
+        } else {
+            self.keyboard_input.clear();
+        }
         if self.hydro.update_path(hydro_path) {
             self.sequence = 0;
             self.hydro_lighting_initialized = false;
@@ -182,6 +190,7 @@ impl Usb {
         if let Err(error) = self.keyboard(frame) {
             restore_keyboard(&self.keyboard);
             self.keyboard.handle = None;
+            self.keyboard_input.stop();
             failures.insert(KB.into(), error);
         }
         if let Err(error) = self.cooler(frame) {
@@ -193,9 +202,30 @@ impl Usb {
         }
     }
     pub fn release(&mut self) {
+        self.keyboard_input.stop();
         restore_keyboard(&self.keyboard);
         self.keyboard.handle = None;
         self.receiver.clear();
+    }
+
+    pub fn poll_profile_buttons(&mut self) -> Vec<&'static str> {
+        let mut events = Vec::new();
+        for _ in 0..self.keyboard_input.poll(self.keyboard.handle.is_some()) {
+            events.push("corsair:k95-platinum");
+        }
+        for receiver in &mut self.receiver {
+            receiver.poll_profile_buttons(&mut events);
+        }
+        events
+    }
+    pub fn profile_button_status(&self) -> Vec<serde_json::Value> {
+        let mut status = vec![self.keyboard_input.status(self.keyboard.handle.is_some())];
+        for receiver in &self.receiver {
+            if let Some(item) = receiver.profile_button_status() {
+                status.push(item);
+            }
+        }
+        status
     }
 
     fn keyboard(&mut self, frame: &Frame) -> Result<(), String> {
@@ -211,6 +241,7 @@ impl Usb {
                 keyboard_write(device, &report)?;
             }
         } else {
+            self.keyboard_input.stop();
             restore_keyboard(&self.keyboard);
             self.keyboard.handle = None
         }
@@ -316,7 +347,14 @@ fn keyboard_init() -> Vec<[u8; 65]> {
         packet[1..4].copy_from_slice(&[7, 0x40, count as u8]);
         for pair in 0..count {
             packet[5 + pair * 2] = (start + pair) as u8;
-            packet[6 + pair * 2] = KEYBOARD_INPUT_HID;
+            // Only the dedicated profile key also emits Corsair reports.
+            // Preserve native HID routing for every international key.
+            packet[6 + pair * 2] = KEYBOARD_INPUT_HID
+                | if start + pair == crate::profile_buttons::K95_PROFILE_KEY {
+                    0x40
+                } else {
+                    0
+                };
         }
         reports.push(packet);
     }
@@ -501,7 +539,14 @@ mod tests {
             assert!((1..=30).contains(&count));
             for pair in 0..count {
                 ids.push(packet[5 + pair * 2]);
-                assert_eq!(packet[6 + pair * 2], 0x80);
+                assert_eq!(
+                    packet[6 + pair * 2],
+                    if start_key_is_profile(packet[5 + pair * 2]) {
+                        0xc0
+                    } else {
+                        0x80
+                    }
+                );
             }
             assert!(packet[5 + 2 * count..].iter().all(|b| *b == 0));
         }
@@ -510,6 +555,9 @@ mod tests {
         assert_eq!(init[commit - 1][3], 2);
         assert_eq!(&init[commit + 1][1..6], &[7, 5, 8, 0, 1]);
         assert_eq!(init.len(), commit + 2);
+    }
+    fn start_key_is_profile(id: u8) -> bool {
+        id as usize == crate::profile_buttons::K95_PROFILE_KEY
     }
     #[test]
     fn unavailable_ports_are_isolated() {

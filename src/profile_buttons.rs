@@ -1,0 +1,316 @@
+//! Dedicated Corsair profile buttons. Only the profile bit is interpreted;
+//! ordinary keyboard/mouse input stays with the Windows HID driver.
+use hidapi::{DeviceInfo, HidApi, HidDevice};
+use std::{
+    ffi::CString,
+    time::{Duration, Instant},
+};
+
+// Protocol facts: ckb-next keymap.c / device.h (NXP profswitch is key 70,
+// report 03), and OpenLinkHub darkcorergbproseWU.go (Bragi button 0x80).
+// These are key indices, not LED addresses (the K95 profile LED is 0x7d).
+pub const K95_PROFILE_KEY: usize = 70;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Kind {
+    Keyboard,
+    MouseUsb,
+    MouseWireless,
+}
+
+impl Kind {
+    pub fn source(self) -> &'static str {
+        match self {
+            Self::Keyboard => "corsair:k95-platinum",
+            _ => "corsair:dark-core-pro-se",
+        }
+    }
+    fn pressed(self, report: &[u8]) -> Option<bool> {
+        match self {
+            Self::Keyboard if report.len() == 64 && report[0] == 3 => {
+                Some(report[1 + K95_PROFILE_KEY / 8] & (1 << (K95_PROFILE_KEY % 8)) != 0)
+            }
+            // Windows preserves numbered report IDs. Bragi mouse events use
+            // 00 02 over USB and a receiver device selector (01/02) wirelessly.
+            Self::MouseUsb if report.len() >= 6 && report[..2] == [0, 2] => {
+                Some(report[2] & 0x80 != 0)
+            }
+            Self::MouseWireless
+                if report.len() >= 6 && matches!(report[0], 1 | 2) && report[1] == 2 =>
+            {
+                Some(report[2] & 0x80 != 0)
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Edge {
+    down: bool,
+}
+impl Edge {
+    fn update(&mut self, pressed: bool) -> bool {
+        let fire = pressed && !self.down;
+        self.down = pressed;
+        fire
+    }
+}
+
+pub struct Input {
+    kind: Kind,
+    path: Option<CString>,
+    device: Option<HidDevice>,
+    edge: Edge,
+    retry: Option<Instant>,
+    events: u64,
+    reports: u64,
+    error: Option<String>,
+}
+impl Default for Input {
+    fn default() -> Self {
+        Self::new(Kind::Keyboard)
+    }
+}
+impl Input {
+    pub fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            path: None,
+            device: None,
+            edge: Edge::default(),
+            retry: None,
+            events: 0,
+            reports: 0,
+            error: None,
+        }
+    }
+    pub fn discover(&mut self, api: &HidApi, control: &DeviceInfo) {
+        // Windows exposes the receiver's notification endpoint as FF42:2
+        // on interface 3; Linux calls it interface 2. Match the collection,
+        // and the physical device's serial, rather than an interface number.
+        let (page, usage) = match self.kind {
+            // Verified on the user's K95 HID descriptor: FFC0:2 has input
+            // report 03; FFC2:3 has report 0E (command replies, not keys).
+            Kind::Keyboard => (0xffc0, 2),
+            _ => (0xff42, 2),
+        };
+        let candidates: Vec<_> = api
+            .device_list()
+            .filter(|d| {
+                d.vendor_id() == control.vendor_id()
+                    && d.product_id() == control.product_id()
+                    && d.usage_page() == page
+                    && d.usage() == usage
+                    && d.serial_number() == control.serial_number()
+            })
+            .collect();
+        let path = if candidates.len() == 1 {
+            Some(candidates[0].path().to_owned())
+        } else {
+            None
+        };
+        if self.path != path {
+            self.stop();
+            self.path = path;
+        }
+    }
+    pub fn clear(&mut self) {
+        self.stop();
+        self.path = None;
+    }
+    pub fn stop(&mut self) {
+        self.device = None;
+        self.edge = Edge::default();
+        self.retry = None;
+        self.error = None;
+    }
+    // Nonblocking, bounded reads. This handle is a different HID collection
+    // from lighting commands, so it cannot consume their replies.
+    pub fn poll(&mut self, active: bool) -> u32 {
+        if !active {
+            self.stop();
+            return 0;
+        }
+        let Some(path) = &self.path else {
+            self.error = Some("Interface do botão de perfil não encontrada".into());
+            return 0;
+        };
+        if self
+            .retry
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+        {
+            return 0;
+        }
+        let fresh = self.device.is_none();
+        if fresh {
+            match HidApi::new().and_then(|api| api.open_path(path)) {
+                Ok(device) => {
+                    self.device = Some(device);
+                    self.error = None;
+                    self.retry = None;
+                }
+                Err(e) => {
+                    self.error = Some(e.to_string());
+                    self.retry = Some(Instant::now());
+                    return 0;
+                }
+            }
+        }
+        let mut events = 0;
+        for _ in 0..64 {
+            let mut data = [0; 128];
+            match self.device.as_ref().unwrap().read_timeout(&mut data, 0) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Some(pressed) = self.kind.pressed(&data[..n]) {
+                        self.reports += 1;
+                        // Drain old input on activation/reconnection. A button
+                        // already held must be released before it can fire again.
+                        if self.edge.update(pressed) && !fresh {
+                            events += 1;
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.device = None;
+                    self.edge = Edge::default();
+                    self.error = Some(e.to_string());
+                    self.retry = Some(Instant::now());
+                    break;
+                }
+            }
+        }
+        self.events += events as u64;
+        events
+    }
+    pub fn status(&self, active: bool) -> serde_json::Value {
+        serde_json::json!({"source": self.kind.source(), "active": active,
+            "listening": self.device.is_some(), "available": self.path.is_some(),
+            "presses": self.events, "reports": self.reports, "error": self.error})
+    }
+}
+
+pub fn diagnostics() -> Result<serde_json::Value, String> {
+    let api = HidApi::new().map_err(|e| e.to_string())?;
+    let bindings: Vec<_> = api.device_list().filter_map(|d| {
+        let kind = match (d.product_id(), d.usage_page(), d.usage()) {
+            (0x1b2d, 0xffc2, 4) => Kind::Keyboard,
+            (0x1b7e, 0xff42, 1) => Kind::MouseUsb,
+            (0x0a3e, 0xff42, 1) => Kind::MouseWireless,
+            _ => return None,
+        };
+        if d.vendor_id() != 0x1b1c { return None; }
+        let mut input = Input::new(kind);
+        input.discover(&api, d);
+        Some(serde_json::json!({"transport": format!("{kind:?}"), "status": input.status(false)}))
+    }).collect();
+    Ok(
+        serde_json::json!({"bindings": bindings, "interfaces": api.device_list()
+        .filter(|d| d.vendor_id() == 0x1b1c && matches!(d.product_id(), 0x1b2d | 0x1b7e | 0x0a3e))
+        .map(|d| serde_json::json!({
+            "product": d.product_string(), "pid": format!("{:04X}", d.product_id()),
+            "interface": d.interface_number(), "usagePage": d.usage_page(), "usage": d.usage(),
+            "path": d.path().to_string_lossy(),
+            "open": if d.usage_page() >= 0xff00 { d.open_device(&api).map(|_| "ok".to_string()).unwrap_or_else(|e| e.to_string()) } else { "Windows HID".into() }
+        })).collect::<Vec<_>>() }),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn k95(down: bool) -> [u8; 64] {
+        let mut packet = [0; 64];
+        packet[0] = 3;
+        // NXP input key 70, not the LED address 0x7d.
+        if down {
+            packet[9] = 0x40;
+        }
+        packet
+    }
+    #[test]
+    fn only_profile_bit_changes_trigger_edges() {
+        let mut edge = Edge::default();
+        for (packet, expected) in [
+            (k95(false), false),
+            (k95(true), true),
+            (k95(true), false),
+            (k95(false), false),
+            (k95(true), true),
+        ] {
+            assert_eq!(
+                edge.update(Kind::Keyboard.pressed(&packet).unwrap()),
+                expected
+            );
+        }
+        let mut unrelated = k95(false);
+        unrelated[9] = 0x80;
+        unrelated[16] = 0x20;
+        assert_eq!(Kind::Keyboard.pressed(&unrelated), Some(false));
+        assert_eq!(Kind::Keyboard.pressed(&[3; 10]), None);
+        assert_eq!(Kind::Keyboard.pressed(&[0x0e; 64]), None);
+        assert_eq!(Kind::Keyboard.pressed(&[1; 64]), None);
+    }
+    #[test]
+    fn dark_core_profile_works_with_other_buttons_held() {
+        let mut edge = Edge::default();
+        for (mask, expected) in [
+            (1, false),
+            (0x81, true),
+            (0x83, false),
+            (3, false),
+            (0x83, true),
+        ] {
+            let report = [0, 2, mask, 0, 0, 0];
+            assert_eq!(
+                edge.update(Kind::MouseUsb.pressed(&report).unwrap()),
+                expected
+            );
+        }
+    }
+    #[test]
+    fn receiver_rejects_keyboard_battery_and_command_responses() {
+        for selector in [1, 2] {
+            assert_eq!(
+                Kind::MouseWireless.pressed(&[selector, 2, 0x80, 0, 0, 0]),
+                Some(true)
+            );
+            assert_eq!(
+                Kind::MouseWireless.pressed(&[selector, 2, 0x60, 0, 0, 0]),
+                Some(false)
+            );
+        }
+        for report in [
+            [3, 2, 0x80, 0, 0, 0],
+            [1, 1, 0x80, 0, 0, 0],
+            [1, 9, 0x80, 0, 0, 0],
+        ] {
+            // Battery notifications have a different type (01) and cannot
+            // generate a release or press in the profile state machine.
+            assert_eq!(Kind::MouseWireless.pressed(&report), None);
+        }
+        assert_eq!(Kind::MouseUsb.pressed(&[0, 2, 0x80]), None);
+        assert_eq!(Kind::MouseUsb.pressed(&[2, 2, 0x80, 0, 0, 0]), None);
+    }
+    #[test]
+    fn reconnect_baseline_does_not_repeat_a_held_button() {
+        let mut edge = Edge::default();
+        // Priming records the baseline but deliberately ignores its edge.
+        edge.update(true);
+        assert!(!edge.update(true));
+        assert!(!edge.update(false));
+        assert!(edge.update(true));
+    }
+    #[test]
+    fn inactive_capture_closes_and_resets_without_firing() {
+        let mut input = Input::new(Kind::Keyboard);
+        input.edge.update(true);
+        input.error = Some("disconnected".into());
+        assert_eq!(input.poll(false), 0);
+        assert!(!input.edge.down);
+        assert!(input.error.is_none());
+        assert_eq!(input.status(false)["listening"], false);
+    }
+}

@@ -4,6 +4,7 @@ mod corsair;
 mod inventory;
 mod msi;
 mod pawn;
+mod profile_buttons;
 mod slipstream;
 mod smbus;
 mod thermal_board;
@@ -234,6 +235,11 @@ fn shortcuts(keys: [u8; 4], state: tauri::State<'_, Keys>) -> Result<(), String>
 }
 
 #[tauri::command]
+fn profile_button_status(state: tauri::State<'_, Mutex<Controllers>>) -> Vec<serde_json::Value> {
+    state.lock().unwrap().usb.profile_button_status()
+}
+
+#[tauri::command]
 fn smoke_result(result: String, app: tauri::AppHandle) {
     if cfg!(debug_assertions) && std::env::args().any(|s| s == "--autoteste") {
         std::fs::write("autoteste.log", &result).unwrap();
@@ -380,6 +386,17 @@ fn startup_set(enabled: bool) -> Result<(), String> {
 
 fn main() {
     let arguments: Vec<_> = std::env::args().collect();
+    if arguments
+        .iter()
+        .any(|a| a == "--profile-buttons-diagnostics")
+    {
+        let result = profile_buttons::diagnostics();
+        let _ = std::fs::write(
+            "profile-buttons-diagnostics.json",
+            serde_json::to_vec_pretty(&result).unwrap(),
+        );
+        return;
+    }
     if cfg!(debug_assertions) && arguments.iter().any(|a| a == "--guard-selftest") {
         let result = cooling::guard_selftest();
         std::fs::write(
@@ -449,6 +466,7 @@ fn main() {
     tauri::Builder::default()
         .on_page_load(|webview, payload| {
             if std::env::args().any(|a|a=="--cooling")&&matches!(payload.event(),tauri::webview::PageLoadEvent::Finished){let _=webview.eval("go(5)");}
+            if std::env::args().any(|a|a=="--profile-buttons-validation")&&matches!(payload.event(),tauri::webview::PageLoadEvent::Finished){let _=webview.eval("go(3)");}
             if cfg!(debug_assertions)
                 && std::env::args().any(|s| s == "--autoteste")
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
@@ -498,6 +516,35 @@ fn main() {
                 });
             }
             let window = app.get_webview_window("main").unwrap();
+            if !automated {
+                let handle = app.handle().clone();
+                let input_window = window.clone();
+                std::thread::spawn(move || {
+                  let trace = std::env::args().any(|a| a == "--profile-buttons-validation");
+                  let mut last_trace = Instant::now();
+                  loop {
+                    let controller_state = handle.state::<Mutex<Controllers>>();
+                    let (events, status) = if let Ok(mut controllers) = controller_state.try_lock() {
+                        let events = controllers.usb.poll_profile_buttons();
+                        let status = (trace && last_trace.elapsed() >= Duration::from_secs(1))
+                            .then(|| controllers.usb.profile_button_status());
+                        (events, status)
+                    } else { (Vec::new(), None) };
+                    if let Some(status) = status {
+                        // Opt-in diagnostics contain only connection state and
+                        // profile-button counts, never typed keys or raw input.
+                        let _ = std::fs::write("profile-buttons-validation.json", serde_json::to_vec_pretty(&status).unwrap());
+                        last_trace = Instant::now();
+                    }
+                    // Never hold the controller lock while entering the WebView.
+                    for source in events {
+                        let source = serde_json::to_string(source).unwrap();
+                        let _ = input_window.eval(&format!("window.freeRGBProfileButton?.({source})"));
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                  }
+                });
+            }
             std::thread::spawn(move || {
                 let mut down = [false; 4];
                 loop {
@@ -523,6 +570,7 @@ fn main() {
             devices_changed,
             frame,
             shortcuts,
+            profile_button_status,
             mic,
             sound,
             smoke_result

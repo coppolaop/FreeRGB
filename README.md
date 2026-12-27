@@ -81,7 +81,9 @@ Use Testar luzes para identificar cada conector sem precisar conferir os cabos. 
 
 O aplicativo salva as configurações no armazenamento local do WebView2. O brilho individual multiplica o brilho global. Cada dispositivo pode seguir a iluminação global ou usar cor fixa, onda arco-íris, respiração, ciclo de cores ou piscar. A velocidade é compartilhada.
 
-Em **Botões e atalhos**, atribua F1 a F12 ou clique em Executar. Os atalhos globais continuam com sua função original e ficam suspensos durante a edição em uma caixa de diálogo. O aplicativo usa a entrada e a saída multimídia padrão do Windows. Defina o Virtuoso como padrão para controlar o mute dele. Botões dedicados que não emitem essas teclas não são remapeados. Mantenha o aplicativo aberto durante o uso.
+Em **Botões e atalhos**, atribua F1 a F12 ou clique em Executar. Os atalhos globais continuam com sua função original e ficam suspensos durante a edição em uma caixa de diálogo. O aplicativo usa a entrada e a saída multimídia padrão do Windows. Defina o Virtuoso como padrão para controlar o mute dele. Os botões dedicados de perfil do K95 RGB Platinum e do Dark Core RGB Pro SE recebem automaticamente a ação de próximo perfil global enquanto o FreeRGB controla a iluminação do respectivo periférico. A sequência segue a lista de perfis e retorna ao primeiro após o último. Segurar o botão não repete a troca. A função também opera com o aplicativo minimizado e fica suspensa durante a edição e a redetecção. O painel mostra o estado da captura e o número de pressões recebidas. USB direto e Slipstream têm leitores próprios para os eventos do mouse; outros botões dedicados não são remapeados. Mantenha o aplicativo aberto durante o uso.
+
+Detalhes da captura e dos comandos de diagnóstico dos botões Corsair estão em [Botões de perfil Corsair](docs/corsair-profile-buttons.md).
 
 ### Importar perfis da antiga interface web
 

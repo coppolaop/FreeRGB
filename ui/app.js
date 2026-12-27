@@ -18,6 +18,7 @@ const options=(list,index)=>list.map((v,i)=>`<option value="${i}" ${index===i?'s
 const toggle=(on,code,label)=>`<input class="switch" aria-label="${label}" type="checkbox" ${on?'checked':''} onchange="${code};save()">`
 const range=(obj,key,label)=>`<div class="row"><span class="label" style="color:inherit">${icon(key==='b'?6:4)}${label}</span><b>${obj[key]}%</b></div><input aria-label="${label}" type="range" min="${key==='b'?0:1}" value="${obj[key]}" oninput="edit.${key}=+this.value;this.previousElementSibling.lastChild.textContent=this.value+'%';save()">`
 let inventory=[],failures={},generation=0,scanning=false,sending=false
+let profileButtonStatus=[]
 const controlled=out=>connected&&p?.channels[out.id]?.enabled&&!(out.key in failures)
 let edit
 function save(){localStorage.freeRGB=JSON.stringify(state);syncShortcuts()}
@@ -25,7 +26,7 @@ function toast(msg){clearTimeout(timer);$('output').hidden=false;$('output').tex
 async function api(action,frame){
  return window.__TAURI__.core.invoke(action,frame?{frame}:{})
 }
-function go(n){page=n;filter=0;draw()}
+function go(n){page=n;filter=0;draw();if(n===3)refreshProfileButtons()}
 function choose(i){state.current=i;save();draw()}
 function draw(){
  p=state.profiles[state.current];edit=p
@@ -52,6 +53,15 @@ function draw(){
  }
  if(page===2)html='<button class="primary" onclick="rename(-1)">+ Novo perfil</button>'+state.profiles.map((a,i)=>`<div class="panel row"><div><h3>${escape(a.name)}</h3><p>${effects[a.e]} · ${a.b}%</p></div><div class="actions"><button onclick="rename(${i})">Renomear</button><button onclick="choose(${i})" class="${a===p?'active':''}">${a===p?'Ativo':'Ativar'}</button></div></div>`).join('')
  if(page===3)html='<p>Atalhos globais enquanto o aplicativo estiver aberto. A tecla mantém sua função original. O mute usa os dispositivos padrão de áudio do Windows.</p>'+['Próximo perfil','Alternar iluminação','Silenciar microfone','Silenciar saída de áudio'].map((a,i)=>`<div class="panel row"><h3>${a}</h3><div class="actions"><select aria-label="${a}" onchange="bindKey(${i},+this.value)">${options(['Desativado',...Array.from({length:12},(_,j)=>'F'+(j+1))],state.keys[i])}</select><button onclick="run(${i})">Executar</button></div></div>`).join('')
+ if(page===3){
+  const supported=devices.filter(d=>['corsair:k95-platinum','corsair:dark-core-pro-se'].includes(d.id))
+  if(supported.length)html='<div class="panel"><h2>Botões de perfil Corsair</h2><p>O botão de perfil do teclado e o botão abaixo da roda do mouse avançam o perfil global na ordem da lista. A atribuição é automática enquanto o FreeRGB controla a iluminação do periférico, inclusive com o aplicativo minimizado.</p>'+supported.map(d=>{
+   const matches=profileButtonStatus.filter(s=>s.source===d.id)
+   const status=matches.find(s=>s.listening)||matches.find(s=>s.active)
+   const message=status?.error?'Captura indisponível: '+status.error:status?.listening?'Pronto para trocar de perfil':'Aguardando controle de iluminação'
+   return `<p><b>${escape(d.name)}</b> · ${escape(message)}${status?.listening?' · Pressões recebidas: '+matches.reduce((sum,s)=>sum+s.presses,0):''}</p>`
+  }).join('')+'</div>'+html
+ }
  if(page===4){
   html=`<div class="panel"><h2>Dispositivos deste computador</h2><p>A lista mostra apenas os controladores reconhecidos. RAM e placa-mãe precisam do PawnIO e de acesso como administrador. Perfis e ajustes de dispositivos desconectados ficam salvos e voltam quando eles forem detectados.</p><p role="status">${scanning?'Detectando dispositivos…':'Detecção automática ativa'}</p></div>`
   html+=devices.map((d,i)=>`<div class="panel"><h3>${escape(d.name)}</h3>${d.outputs.map((out,j)=>`<div class="row" style="margin-top:14px"><div><b>${escape(out.name)}</b>${failures[out.key]?'<p class="thermal-error">'+escape(failures[out.key])+'</p>':''}</div><div class="actions">${toggle(p.channels[out.id].enabled,'toggleChannel('+i+','+j+',this.checked)',escape(out.name))}<button onclick="editor(${i},${j})">Configurar</button></div></div>`).join('')}</div>`).join('')
@@ -280,6 +290,19 @@ async function syncShortcuts(){
  }
 }
 window.freeRGBShortcut=i=>{if(!modal.open)run(i)}
+window.freeRGBProfileButton=source=>{
+ if(modal.open||scanning||trial)return
+ const device=devices.find(d=>d.id===source)
+ if(!device?.outputs.some(controlled))return
+ run(0)
+ lastFrame=''
+ toast('Perfil: '+p.name)
+}
+async function refreshProfileButtons(){
+ if(page!==3)return
+ try{profileButtonStatus=await api('profile_button_status');if(page===3&&!modal.open)draw()}catch{}
+}
+setInterval(refreshProfileButtons,1500)
 const discovery=new DeviceDiscovery({
  scan:()=>api('scan'),
  changed:()=>api('devices_changed'),

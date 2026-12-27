@@ -92,6 +92,32 @@
   await CoolingUI.stop()
   check(document.querySelector('#thermal-testbar').hidden,'teste interrompido')
   CoolingUI.setTransportForTests(originalInvoke)
+  // Dedicated hardware events use the same persisted global profile choice,
+  // and must be ignored during editing, discovery, or after unlinking RGB.
+  const keyboard=fixture('corsair:k95-platinum','K95 simulado','keyboard','peripheral',true)
+  const mouse=fixture('corsair:dark-core-pro-se','Mouse simulado','mouse','peripheral',true)
+  state.profiles=[profile('Primeiro'),profile('Segundo'),profile('Terceiro')];state.current=0
+  detect([keyboard,mouse]);scanning=false;go(3)
+  check(document.querySelector('section').textContent.includes('atribuição é automática'),'botões dedicados explicados')
+  window.freeRGBProfileButton(keyboard.id)
+  check(state.current===1,'teclado avança perfil global')
+  window.freeRGBProfileButton(mouse.id)
+  check(state.current===2,'mouse segue a mesma sequência global')
+  window.freeRGBProfileButton(keyboard.id)
+  check(state.current===0,'último perfil retorna ao primeiro')
+  p.channels[keyboard.outputs[0].id].enabled=false
+  window.freeRGBProfileButton(keyboard.id)
+  check(state.current===0,'botão sem vínculo RGB ignorado')
+  window.freeRGBProfileButton(mouse.id)
+  check(state.current===1,'outro periférico continua funcionando')
+  editor(0)
+  window.freeRGBProfileButton(mouse.id)
+  check(state.current===1,'troca suspensa durante edição')
+  await new Promise(resolve=>{modal.addEventListener('close',resolve,{once:true});modal.close()})
+  scanning=true;window.freeRGBProfileButton(mouse.id);scanning=false
+  check(state.current===1,'troca suspensa durante redetecção')
+  detect([]);window.freeRGBProfileButton(mouse.id)
+  check(state.current===1,'evento de periférico desconectado ignorado')
   result+=' '+JSON.stringify({devices:detected.map(d=>({name:d.name,outputs:d.outputs.length}))})
  }catch(error){result=String(error)}
  await invoke('smoke_result',{result})

@@ -16,6 +16,7 @@ pub struct Receiver {
     peers: Vec<Peripheral>,
     wireless: bool,
     known: Vec<(u8, u16)>,
+    profile_input: Option<crate::profile_buttons::Input>,
 }
 
 // Direct mouse USB uses an unnumbered HID report. Audio and the
@@ -146,6 +147,15 @@ impl Receiver {
             if let Ok(device) = info.open_device(api) {
                 scan.targets.push(name.into());
                 ports.push(Self {
+                    profile_input: if pid == MOUSE {
+                        let mut input = crate::profile_buttons::Input::new(
+                            crate::profile_buttons::Kind::MouseUsb,
+                        );
+                        input.discover(api, info);
+                        Some(input)
+                    } else {
+                        None
+                    },
                     device,
                     wireless: false,
                     known: vec![],
@@ -211,7 +221,11 @@ impl Receiver {
                 active: false,
             });
         }
+        let mut profile_input =
+            crate::profile_buttons::Input::new(crate::profile_buttons::Kind::MouseWireless);
+        profile_input.discover(api, info);
         Some(Self {
+            profile_input: Some(profile_input),
             device,
             peers,
             wireless: true,
@@ -245,6 +259,27 @@ impl Receiver {
                 peer.restore(&self.device)
             }
         }
+        if !self.mouse_active() {
+            if let Some(input) = &mut self.profile_input {
+                input.stop();
+            }
+        }
+    }
+    fn mouse_active(&self) -> bool {
+        self.peers.iter().any(|p| p.pid == MOUSE && p.active)
+    }
+    pub fn poll_profile_buttons(&mut self, events: &mut Vec<&'static str>) {
+        let active = self.mouse_active();
+        if let Some(input) = &mut self.profile_input {
+            for _ in 0..input.poll(active) {
+                events.push("corsair:dark-core-pro-se");
+            }
+        }
+    }
+    pub fn profile_button_status(&self) -> Option<serde_json::Value> {
+        self.profile_input
+            .as_ref()
+            .map(|input| input.status(self.mouse_active()))
     }
 }
 impl Drop for Receiver {

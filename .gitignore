@@ -8,3 +8,5 @@ __pycache__/
 /startup-result.json
 /guard-selftest.json
 /FreeRGB-data/
+/profile-buttons-diagnostics.json
+/profile-buttons-validation.json

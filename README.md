@@ -116,3 +116,7 @@ O argumento `--diagnostico` grava `diagnostico.json` com interfaces e disponibil
 - [Controlador Corsair DRAM](https://github.com/CalcProgrammer1/OpenRGB/blob/master/Controllers/CorsairDRAMController/CorsairDRAMController.cpp)
 - [Módulos oficiais PawnIO](https://github.com/namazso/PawnIO.Modules)
 - [RGB Fusion 2 SMBus e lista de placas](https://github.com/CalcProgrammer1/OpenRGB/blob/master/Controllers/GigabyteRGBFusion2SMBusController/GigabyteRGBFusion2SMBusControllerDetect.cpp)
+
+## Aparência
+
+Em **Configurações → Aparência**, escolha **Seguir o sistema**, **Claro** ou **Escuro**. O padrão segue o tema do sistema operacional e acompanha suas mudanças enquanto o aplicativo está aberto. A escolha fica salva neste computador, independentemente dos perfis de iluminação.

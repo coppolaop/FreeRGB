@@ -17,10 +17,30 @@ pub struct Usb {
     hydro_lighting_initialized: bool,
 }
 
-#[derive(Default)]
-struct Port {
+struct Port<Handle = HidDevice> {
     path: Option<CString>,
-    handle: Option<HidDevice>,
+    handle: Option<Handle>,
+}
+
+impl<Handle> Default for Port<Handle> {
+    fn default() -> Self {
+        Self {
+            path: None,
+            handle: None,
+        }
+    }
+}
+
+impl<Handle> Port<Handle> {
+    // A scan of unrelated devices must not release an active RGB session.
+    fn update_path(&mut self, path: Option<CString>) -> bool {
+        if self.path == path {
+            return false;
+        }
+        self.handle = None;
+        self.path = path;
+        true
+    }
 }
 
 impl Port {
@@ -108,11 +128,12 @@ impl Usb {
         Ok(())
     }
     pub fn discover(&mut self, scan: &mut Scan) {
-        *self = Self::default();
         let Ok(api) = HidApi::new() else {
             scan.inventory.push("Serviço HID indisponível".into());
             return;
         };
+        let mut keyboard_path = None;
+        let mut hydro_path = None;
         let mut found = BTreeSet::new();
         for d in api.device_list().filter(|d| d.vendor_id() == 0x1b1c) {
             let pid = d.product_id();
@@ -130,11 +151,19 @@ impl Usb {
                         .to_ascii_lowercase()
                         .contains("mi_01") =>
                 {
-                    self.keyboard.path = Some(d.path().to_owned())
+                    keyboard_path = Some(d.path().to_owned())
                 }
-                0x0c17 => self.hydro.path = Some(d.path().to_owned()),
+                0x0c17 => hydro_path = Some(d.path().to_owned()),
                 _ => {}
             }
+        }
+        if self.keyboard.path != keyboard_path {
+            restore_keyboard(&self.keyboard);
+        }
+        self.keyboard.update_path(keyboard_path);
+        if self.hydro.update_path(hydro_path) {
+            self.sequence = 0;
+            self.hydro_lighting_initialized = false;
         }
         scan.inventory.extend(found);
         self.receiver = crate::slipstream::Receiver::discover(&api, scan);
@@ -408,6 +437,32 @@ fn crc(bytes: &[u8]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rediscovery_keeps_active_session_until_device_changes() {
+        let path = CString::new("keyboard-interface").unwrap();
+        let mut port = Port {
+            path: Some(path.clone()),
+            handle: Some(String::from("active lighting session")),
+        };
+        for _ in 0..10 {
+            assert!(!port.update_path(Some(path.clone())));
+            assert_eq!(port.handle.as_deref(), Some("active lighting session"));
+        }
+        assert!(port.update_path(None));
+        assert!(port.handle.is_none());
+        assert!(port.update_path(Some(path)));
+        assert!(port.handle.is_none());
+    }
+
+    #[test]
+    fn replacement_device_requires_new_session() {
+        let mut port = Port {
+            path: Some(CString::new("old").unwrap()),
+            handle: Some(String::from("old session")),
+        };
+        assert!(port.update_path(Some(CString::new("new").unwrap())));
+        assert!(port.handle.is_none());
+    }
     #[test]
     fn cooling_packet_keeps_both_fans_and_pump() {
         let packet = cooling_payload(&[balanced_hydro(), HydroFan::Fixed(70.)], 1).unwrap();

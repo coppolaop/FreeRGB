@@ -52,7 +52,7 @@ A opção **Iniciar com o Windows** registra uma tarefa para a conta atual, com 
 
 | Componente | Integração |
 | --- | --- |
-| Corsair K95 RGB Platinum ABNT2 (1B1C:1B2D) | Funcionamento visual confirmado após correção da inicialização |
+| Corsair K95 RGB Platinum ABNT2 (1B1C:1B2D) | RGB, digitação ABNT2 e botões de perfil confirmados. Botões de brilho em 10% e trava de Windows com indicador verde/vermelho confirmados em teste físico |
 | H115i RGB Platinum (1B1C:0C17) | Canal de iluminação da bomba no cartão do H115i |
 | 2 × ML140 PRO RGB ligadas ao H115i | Canal RGB das ventoinhas no cartão do H115i |
 | Dark Core RGB Pro SE (1B1C:1B7E) | Slipstream 0A3E com respostas positivas aos quatro comandos de cor. USB direto experimental |
@@ -63,7 +63,7 @@ A opção **Iniciar com o Windows** registra uma tarefa para a conta atual, com 
 
 Dispositivos expostos pela Iluminação Dinâmica do Windows (LampArray) aparecem com o nome informado pelo Windows e têm seus próprios controles. Nenhuma saída LampArray apareceu na máquina de teste. Um canal compartilhado recebe um único efeito. As duas saídas do H115i compartilham a transmissão. Ao vincular somente uma, os LEDs da outra recebem preto. O protocolo pressupõe quatro LEDs por ML140 e 16 na bomba. Não há comandos de rotação ou de configuração de refrigeração.
 
-O reconhecimento de um HID confirma o identificador e a interface. No K95, o FreeRGB ativa o modo de software necessário para receber as cores, configura o brilho e envia a iluminação e habilita entrada HID padrão para todos os 152 identificadores de teclas, sem excluir teclas internacionais por uma tabela ANSI/ISO. Essa configuração encaminha eventos nativos ao Windows; não traduz caracteres nem altera o layout do sistema. O layout escolhido no Windows, incluindo ABNT2, deve ser preservado. Esse modo também afeta o controle dos botões especiais do K95, que precisam de validação física. Ao remover o vínculo, fechar o teste sem vínculo ou encerrar o app, o FreeRGB solicita a restauração do modo de hardware. A configuração é volátil e não grava macros ou perfis no firmware. A iluminação e a digitação ABNT2 funcionando juntas foram confirmadas em teste físico pelo usuário. As redetecções USB preservam a sessão de iluminação do K95 enquanto o caminho da interface permanece igual, evitando restaurar o perfil de fábrica durante a busca por outros dispositivos.
+O reconhecimento de um HID confirma o identificador e a interface. No K95, o FreeRGB ativa o modo de software necessário para receber as cores, configura o brilho e envia a iluminação e habilita entrada HID padrão para todos os 152 identificadores de teclas, sem excluir teclas internacionais por uma tabela ANSI/ISO. Com a trava de Windows ativa, somente as duas teclas Windows ficam bloqueadas. Essa configuração encaminha eventos nativos ao Windows; não traduz caracteres nem altera o layout do sistema. O layout escolhido no Windows, incluindo ABNT2, deve ser preservado. Ao remover o vínculo, fechar o teste sem vínculo ou encerrar o app, o FreeRGB libera as teclas Windows e solicita a restauração do modo de hardware. A configuração é volátil e não grava macros ou perfis no firmware. A iluminação e a digitação ABNT2 funcionando juntas foram confirmadas em teste físico pelo usuário. As redetecções USB preservam a sessão de iluminação do K95 enquanto o caminho da interface permanece igual, evitando restaurar o perfil de fábrica durante a busca por outros dispositivos.
 
 ### Driver para RAM e placa-mãe
 
@@ -79,6 +79,12 @@ Use Testar luzes para identificar cada conector sem precisar conferir os cabos. 
 
 ## Perfis, efeitos e botões
 
+### Iluminação e trava do K95
+
+O botão de iluminação aumenta o brilho global do perfil ativo em dez pontos percentuais por pressão. Quando o próximo valor ultrapassa 100%, volta a 0%. Segurar o botão não repete a ação. O botão de tranca bloqueia ou libera as teclas Windows do K95, preservando AltGr e as demais teclas. A trava funciona no Rust, inclusive com a janela minimizada, e permanece ao trocar de perfil. Encerrar o controle libera as teclas Windows.
+
+No cartão **K95 → Trava da tecla Windows**, personalize as cores do LED do botão de tranca: verde para Windows liberado e vermelho para bloqueado por padrão. As cores são salvas por perfil e preservadas ao importar/exportar. O indicador tem brilho próprio para continuar visível com o brilho global em zero. O editor também permite bloquear ou liberar Windows pela interface. É necessário manter o controle do canal do K95 habilitado.
+
 ### Indicador do microfone Virtuoso
 
 Abra o cartão do **Virtuoso → Indicador do microfone** para escolher as cores de **Mutado** e **Desmutado**. O padrão é vermelho e verde. As escolhas ficam em cada perfil e acompanham exportação, importação e mudanças entre USB e Slipstream. Desative o indicador para apagar a luz da ponta.
@@ -93,7 +99,7 @@ Redetecções preservam as sessões de iluminação USB e Slipstream quando a in
 
 O aplicativo salva as configurações no armazenamento local do WebView2. O brilho individual multiplica o brilho global. Cada dispositivo pode seguir a iluminação global ou usar cor fixa, onda arco-íris, respiração, ciclo de cores ou piscar. A velocidade é compartilhada.
 
-Em **Botões e atalhos**, atribua F1 a F12 ou clique em Executar. Os atalhos globais continuam com sua função original e ficam suspensos durante a edição em uma caixa de diálogo. O aplicativo usa a entrada e a saída multimídia padrão do Windows. Defina o Virtuoso como padrão para controlar o mute dele. Os botões dedicados de perfil do K95 RGB Platinum e do Dark Core RGB Pro SE recebem automaticamente a ação de próximo perfil global enquanto o FreeRGB controla a iluminação do respectivo periférico. A sequência segue a lista de perfis e retorna ao primeiro após o último. Segurar o botão não repete a troca. A função também opera com o aplicativo minimizado e fica suspensa durante a edição e a redetecção. O painel mostra o estado da captura e o número de pressões recebidas. USB direto e Slipstream têm leitores próprios para os eventos do mouse; outros botões dedicados não são remapeados. Mantenha o aplicativo aberto durante o uso.
+Em **Botões e atalhos**, atribua F1 a F12 ou clique em Executar. Os atalhos globais continuam com sua função original e ficam suspensos durante a edição em uma caixa de diálogo. O aplicativo usa a entrada e a saída multimídia padrão do Windows. Defina o Virtuoso como padrão para controlar o mute dele. Os botões dedicados de perfil do K95 RGB Platinum e do Dark Core RGB Pro SE recebem automaticamente a ação de próximo perfil global enquanto o FreeRGB controla a iluminação do respectivo periférico. A sequência segue a lista de perfis e retorna ao primeiro após o último. Segurar o botão não repete a troca. A troca de perfil também opera com o aplicativo minimizado e fica suspensa durante a edição e a redetecção. O painel mostra o estado da captura e o número de pressões recebidas. O K95 também oferece os controles de brilho e trava descritos acima. USB direto e Slipstream têm leitores próprios para os eventos do mouse; outros botões dedicados do mouse não são remapeados. Mantenha o aplicativo aberto durante o uso.
 
 Detalhes da captura e dos comandos de diagnóstico dos botões Corsair estão em [Botões de perfil Corsair](docs/corsair-profile-buttons.md).
 

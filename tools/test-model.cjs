@@ -7,6 +7,33 @@ vm.runInContext(fs.readFileSync('ui/model.js','utf8')+'\nthis.RGBModel=RGBModel'
 const model=context.RGBModel
 const device=(id,key=id)=>({id,name:id,outputs:[{id:id+'/rgb',key,name:'RGB',enabled:true,legacyIndex:0}]})
 
+test('K95 brightness increments exactly ten points and wraps only above one hundred',()=>{
+ for(let value=0;value<=100;value++)assert.equal(model.nextBrightness(value),value+10>100?0:value+10)
+ assert.equal(model.nextBrightness(85),95)
+ assert.equal(model.nextBrightness(95),0)
+ let value=0
+ for(let i=1;i<=10;i++){value=model.nextBrightness(value);assert.equal(value,i*10)}
+ assert.equal(model.nextBrightness(value),0)
+ for(const value of [-1,101,NaN,1.5,'50'])assert.throws(()=>model.nextBrightness(value))
+})
+
+test('K95 lock indicator colors migrate and survive profile import without saving lock state',()=>{
+ const id='corsair:k95-platinum',p=model.profile('Teclado')
+ p.devices[id]=model.settings()
+ model.ensure(p,[device(id)])
+ assert.equal(p.devices[id].windowsLock.locked,'#ff0000')
+ assert.equal(p.devices[id].windowsLock.unlocked,'#00ff00')
+ p.devices[id].windowsLock={locked:'#123456',unlocked:'#abcdef'}
+ p.devices[id].windowsLocked=true
+ const loaded=model.load(JSON.stringify({version:2,profiles:[p]})).profiles[0]
+ assert.equal(loaded.devices[id].windowsLock.locked,'#123456')
+ assert.equal(loaded.devices[id].windowsLocked,undefined)
+ const imported=model.decode(JSON.stringify({profiles:[loaded]}))[0]
+ assert.equal(imported.devices[id].windowsLock.unlocked,'#abcdef')
+ imported.devices[id].windowsLock.locked='red'
+ assert.throws(()=>model.decode(JSON.stringify({profiles:[imported]})))
+})
+
 test('Virtuoso microphone colors default on existing profiles and survive export and transport changes',()=>{
  const p=model.profile('Microfone')
  const id='corsair:virtuoso-se'

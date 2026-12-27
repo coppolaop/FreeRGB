@@ -17,11 +17,23 @@
    try{await invoke(command)}catch{blocked=true}
    check(blocked,'autoteste bloqueia alterações de áudio: '+command)
   }
+  let keyboardBlocked=false
+  try{await invoke('keyboard_lock_set',{locked:true})}catch(error){keyboardBlocked=String(error).includes('bloqueadas')}
+  check(keyboardBlocked,'autoteste bloqueia alteração física de roteamento do teclado')
   // Simulate a different computer. Nothing below may persist or reach real LEDs.
   save=()=>{}
   const frames=[]
   const audioCommands=[]
-  api=async(action,frame)=>{if(action==='frame')frames.push(structuredClone(frame));if(['mic','sound'].includes(action)){audioCommands.push(action);return false}return {}}
+  const keyboardCommands=[]
+  let simulatedLock=false
+  api=async(action,frame,args)=>{
+   if(action==='frame')frames.push(structuredClone(frame))
+   if(action==='profile_button_status')return []
+   if(['mic','sound'].includes(action)){audioCommands.push(action);return false}
+   if(action==='keyboard_lock_set'){simulatedLock=args.locked;keyboardCommands.push(args.locked)}
+   if(['keyboard_lock_set','keyboard_status'].includes(action))return {locked:simulatedLock,active:true,error:null}
+   return {}
+  }
   const fixture=(id,name,kind,category,enabled)=>({
    id,name,vendor:'Fabricante de teste',kind,category,
    outputs:[{id:id+'/rgb',key:id,name:'Canal RGB',enabled,legacyIndex:null}]
@@ -121,7 +133,36 @@
   check(state.current===2,'mouse segue a mesma sequência global')
   window.freeRGBProfileButton(keyboard.id)
   check(state.current===0,'último perfil retorna ao primeiro')
+  const otherBrightness=state.profiles[1].b
+  p.b=85
+  window.freeRGBKeyboardBrightness()
+  check(p.b===95,'botão aumenta dez pontos sem arredondar')
+  window.freeRGBKeyboardBrightness()
+  check(p.b===0,'brilho acima de cem volta a zero')
+  window.freeRGBKeyboardBrightness(10)
+  check(p.b===100,'dez pressões levam de zero a cem')
+  window.freeRGBKeyboardBrightness()
+  check(p.b===0&&state.profiles[1].b===otherBrightness,'volta a zero sem alterar outros perfis')
+  editor(0)
+  const keyboardEdit=edit
+  window.freeRGBKeyboardBrightness()
+  check(p.b===10&&edit===keyboardEdit,'brilho funciona durante edição sem trocar o objeto editado')
+  check(document.querySelector('#windowsUnlocked').value==='#00ff00','indicador liberado verde por padrão')
+  const lockedColor=document.querySelector('#windowsLocked')
+  lockedColor.value='#123456';lockedColor.dispatchEvent(new Event('input'))
+  check(keyboardConfig().locked.join(',')==='18,52,86','cor da trava enviada em RGB')
+  await setKeyboardLock(true)
+  check(simulatedLock&&keyboardStatus.locked,'controle explícito bloqueia Windows')
+  await new Promise(resolve=>{modal.addEventListener('close',resolve,{once:true});modal.close()})
+  choose(1)
+  check(simulatedLock&&keyboardCommands.length===1,'troca de perfil não libera Windows')
+  await setKeyboardLock(false)
+  check(!simulatedLock&&keyboardCommands.join(',')==='true,false','desbloqueio explícito')
+  choose(0)
   p.channels[keyboard.outputs[0].id].enabled=false
+  const unlinkedBrightness=p.b
+  window.freeRGBKeyboardBrightness()
+  check(p.b===unlinkedBrightness,'evento de brilho sem controle ignorado')
   window.freeRGBProfileButton(keyboard.id)
   check(state.current===0,'botão sem vínculo RGB ignorado')
   window.freeRGBProfileButton(mouse.id)

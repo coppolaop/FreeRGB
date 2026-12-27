@@ -4,6 +4,16 @@ const RGBModel=(()=>{
  const profile=(name,e=0,color='#795aff')=>({name,on:true,e,color,b:85,s:50,devices:{},channels:{}})
  const own=(object,key)=>Object.prototype.hasOwnProperty.call(object,key)
  const microphone=()=>({enabled:true,muted:'#ff0000',unmuted:'#00ff00'})
+ const windowsLock=()=>({locked:'#ff0000',unlocked:'#00ff00'})
+ function nextBrightness(value){
+  if(!validInt(value,0,100))throw Error('Brilho inválido')
+  return value+10>100?0:value+10
+ }
+ function cleanWindowsLock(value){
+  if(value===undefined)return windowsLock()
+  if(!value||!['locked','unlocked'].every(key=>typeof value[key]==='string'&&/^#[a-f0-9]{6}$/i.test(value[key])))throw Error('Cores da trava Windows inválidas')
+  return {locked:value.locked,unlocked:value.unlocked}
+ }
  function cleanMicrophone(value){
   if(value===undefined)return microphone()
   if(!value||typeof value.enabled!=='boolean'||!['muted','unmuted'].every(key=>typeof value[key]==='string'&&/^#[a-f0-9]{6}$/i.test(value[key])))throw Error('Indicador do microfone inválido')
@@ -14,6 +24,7 @@ const RGBModel=(()=>{
    const fresh=!own(p.devices,d.id)
    if(fresh)p.devices[d.id]=settings()
    if(d.id==='corsair:virtuoso-se'&&!p.devices[d.id].microphone)p.devices[d.id].microphone=microphone()
+   if(d.id==='corsair:k95-platinum'&&!p.devices[d.id].windowsLock)p.devices[d.id].windowsLock=windowsLock()
    for(const out of d.outputs){
     if(own(p.channels,out.id)){
      const channel=p.channels[out.id]
@@ -52,6 +63,7 @@ const RGBModel=(()=>{
    if(!id||id.length>4096||['__proto__','constructor','prototype'].includes(id))throw Error('Identificador inválido')
    const s=cleanSettings(v)
    if(!channel&&id==='corsair:virtuoso-se')s.microphone=cleanMicrophone(v.microphone)
+   if(!channel&&id==='corsair:k95-platinum')s.windowsLock=cleanWindowsLock(v.windowsLock)
    if(channel){
     if(typeof v.enabled!=='boolean')throw Error('Canal inválido')
     s.enabled=v.enabled
@@ -98,5 +110,5 @@ const RGBModel=(()=>{
   return {version:2,profiles:data.profiles.map(p=>normalize(p,legacy)),current:validInt(data.current,0,data.profiles.length-1)?data.current:0,
    keys:Array.isArray(data.keys)&&data.keys.length===4&&data.keys.every(k=>validInt(k,0,12))?data.keys:[0,0,0,0]}
  }
- return {profile,ensure,load,decode,settings,microphone,cleanMicrophone}
+ return {profile,ensure,load,decode,settings,microphone,cleanMicrophone,windowsLock,nextBrightness}
 })()

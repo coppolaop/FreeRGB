@@ -10,6 +10,48 @@ use std::{
 // report 03), and OpenLinkHub darkcorergbproseWU.go (Bragi button 0x80).
 // These are key indices, not LED addresses (the K95 profile LED is 0x7d).
 pub const K95_PROFILE_KEY: usize = 70;
+pub const K95_BRIGHTNESS_KEY: usize = 71;
+pub const K95_LOCK_KEY: usize = 96;
+pub fn k95_control_key(key: usize) -> bool {
+    matches!(key, K95_PROFILE_KEY | K95_BRIGHTNESS_KEY | K95_LOCK_KEY)
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyboardAction {
+    Profile,
+    Brightness,
+    WindowsLock,
+}
+#[derive(Default)]
+struct KeyboardEdges {
+    down: [bool; 3],
+}
+impl KeyboardEdges {
+    fn update(&mut self, report: &[u8], fresh: bool) -> Vec<KeyboardAction> {
+        if fresh && report.is_empty() {
+            *self = Self::default();
+            return vec![];
+        }
+        if report.len() != 64 || report[0] != 3 {
+            return vec![];
+        }
+        let mut actions = Vec::new();
+        for (i, (key, action)) in [
+            (K95_PROFILE_KEY, KeyboardAction::Profile),
+            (K95_BRIGHTNESS_KEY, KeyboardAction::Brightness),
+            (K95_LOCK_KEY, KeyboardAction::WindowsLock),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pressed = report[1 + key / 8] & (1 << (key % 8)) != 0;
+            if pressed && !self.down[i] && !fresh {
+                actions.push(action);
+            }
+            self.down[i] = pressed;
+        }
+        actions
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum Kind {
@@ -62,6 +104,7 @@ pub struct Input {
     path: Option<CString>,
     device: Option<HidDevice>,
     edge: Edge,
+    keyboard_edges: KeyboardEdges,
     retry: Option<Instant>,
     events: u64,
     reports: u64,
@@ -79,6 +122,7 @@ impl Input {
             path: None,
             device: None,
             edge: Edge::default(),
+            keyboard_edges: KeyboardEdges::default(),
             retry: None,
             events: 0,
             reports: 0,
@@ -122,6 +166,7 @@ impl Input {
     pub fn stop(&mut self) {
         self.device = None;
         self.edge = Edge::default();
+        self.keyboard_edges = KeyboardEdges::default();
         self.retry = None;
         self.error = None;
     }
@@ -146,6 +191,28 @@ impl Input {
         self.reports += reports;
         self.events += events as u64;
         events
+    }
+    pub fn poll_keyboard(&mut self, active: bool) -> Vec<KeyboardAction> {
+        if !matches!(self.kind, Kind::Keyboard) {
+            return vec![];
+        }
+        let mut edges = std::mem::take(&mut self.keyboard_edges);
+        let mut actions = Vec::new();
+        let mut reports = 0;
+        let ok = self.read_reports(active, |report, fresh| {
+            if report.len() == 64 && report[0] == 3 {
+                reports += 1;
+            }
+            actions.extend(edges.update(report, fresh));
+        });
+        if ok {
+            self.keyboard_edges = edges;
+        } else {
+            actions.clear();
+        }
+        self.reports += reports;
+        self.events += actions.len() as u64;
+        actions
     }
     pub fn read_reports(&mut self, active: bool, mut receive: impl FnMut(&[u8], bool)) -> bool {
         if !active {
@@ -238,6 +305,60 @@ pub fn diagnostics() -> Result<serde_json::Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn controls(keys: &[usize]) -> [u8; 64] {
+        let mut report = [0; 64];
+        report[0] = 3;
+        for key in keys {
+            report[1 + key / 8] |= 1 << (key % 8);
+        }
+        report
+    }
+    #[test]
+    fn each_k95_control_fires_once_until_released_even_with_other_keys_held() {
+        let mut edges = KeyboardEdges::default();
+        let all = controls(&[K95_PROFILE_KEY, K95_BRIGHTNESS_KEY, K95_LOCK_KEY, 5]);
+        assert_eq!(
+            edges.update(&all, false),
+            [
+                KeyboardAction::Profile,
+                KeyboardAction::Brightness,
+                KeyboardAction::WindowsLock
+            ]
+        );
+        assert!(edges.update(&all, false).is_empty());
+        assert!(edges
+            .update(&controls(&[K95_PROFILE_KEY, K95_LOCK_KEY, 5]), false)
+            .is_empty());
+        assert_eq!(edges.update(&all, false), [KeyboardAction::Brightness]);
+        assert!(edges.update(&controls(&[]), false).is_empty());
+        assert_eq!(
+            edges.update(&controls(&[K95_LOCK_KEY]), false),
+            [KeyboardAction::WindowsLock]
+        );
+        assert!(edges.update(&controls(&[K95_LOCK_KEY]), false).is_empty());
+    }
+    #[test]
+    fn queued_held_controls_and_ordinary_abnt2_keys_do_not_trigger_actions() {
+        let mut edges = KeyboardEdges::default();
+        let all = controls(&[K95_PROFILE_KEY, K95_BRIGHTNESS_KEY, K95_LOCK_KEY]);
+        assert!(edges.update(&all, true).is_empty());
+        assert!(edges.update(&all, false).is_empty());
+        assert!(edges.update(&controls(&[]), false).is_empty());
+        for key in 0..152 {
+            if k95_control_key(key) {
+                continue;
+            }
+            assert!(edges.update(&controls(&[key]), false).is_empty());
+        }
+        for report in [&[3; 10][..], &[0x0e; 64], &[1; 64]] {
+            assert!(edges.update(report, false).is_empty());
+        }
+        assert_eq!(
+            edges.update(&controls(&[K95_BRIGHTNESS_KEY]), false),
+            [KeyboardAction::Brightness]
+        );
+    }
 
     #[test]
     fn headset_capture_notifications_never_trigger_a_mouse_profile_action() {

@@ -16,6 +16,11 @@ pub struct Usb {
     pub receiver: Vec<crate::slipstream::Receiver>,
     keyboard: Port,
     keyboard_input: crate::profile_buttons::Input,
+    pub keyboard_colors: crate::keyboard_control::Colors,
+    windows_locked: bool,
+    keyboard_control_error: Option<String>,
+    keyboard_palette: Vec<[u8; 3]>,
+    brightness_presses: u32,
     hydro: Port,
     sequence: u8,
     hydro_lighting_initialized: bool,
@@ -165,6 +170,8 @@ impl Usb {
         }
         if self.keyboard.path != keyboard_path {
             restore_keyboard(&self.keyboard);
+            self.windows_locked = false;
+            self.keyboard_palette.clear();
         }
         self.keyboard.update_path(keyboard_path);
         if let Some(info) = keyboard_info {
@@ -177,9 +184,8 @@ impl Usb {
             self.hydro_lighting_initialized = false;
         }
         scan.inventory.extend(found);
-        self.receiver = crate::slipstream::Receiver::rediscover(
-            &api, scan, std::mem::take(&mut self.receiver),
-        );
+        self.receiver =
+            crate::slipstream::Receiver::rediscover(&api, scan, std::mem::take(&mut self.receiver));
         if self.keyboard.path.is_some() {
             scan.targets.push(KB.into())
         }
@@ -200,6 +206,9 @@ impl Usb {
             restore_keyboard(&self.keyboard);
             self.keyboard.handle = None;
             self.keyboard_input.stop();
+            self.windows_locked = false;
+            self.keyboard_palette.clear();
+            self.keyboard_control_error = Some(error.clone());
             failures.insert(KB.into(), error);
         }
         if let Err(error) = self.cooler(frame) {
@@ -214,18 +223,79 @@ impl Usb {
         self.keyboard_input.stop();
         restore_keyboard(&self.keyboard);
         self.keyboard.handle = None;
+        self.windows_locked = false;
+        self.keyboard_palette.clear();
         self.receiver.clear();
     }
 
     pub fn poll_profile_buttons(&mut self) -> Vec<&'static str> {
         let mut events = Vec::new();
-        for _ in 0..self.keyboard_input.poll(self.keyboard.handle.is_some()) {
-            events.push("corsair:k95-platinum");
+        for action in self
+            .keyboard_input
+            .poll_keyboard(self.keyboard.handle.is_some())
+        {
+            match action {
+                crate::profile_buttons::KeyboardAction::Profile => {
+                    events.push("corsair:k95-platinum")
+                }
+                crate::profile_buttons::KeyboardAction::Brightness => self.brightness_presses += 1,
+                crate::profile_buttons::KeyboardAction::WindowsLock => {
+                    let _ = self.set_windows_locked(!self.windows_locked);
+                }
+            }
         }
         for receiver in &mut self.receiver {
             receiver.poll_profile_buttons(&mut events);
         }
         events
+    }
+    pub fn take_brightness_presses(&mut self) -> u32 {
+        std::mem::take(&mut self.brightness_presses)
+    }
+    pub fn keyboard_status(&self) -> serde_json::Value {
+        serde_json::json!({"active": self.keyboard.handle.is_some(), "locked": self.windows_locked, "error": self.keyboard_control_error})
+    }
+    pub fn set_windows_locked(&mut self, locked: bool) -> Result<(), String> {
+        if self.keyboard.handle.is_none() {
+            self.windows_locked = false;
+            return if locked {
+                Err("Habilite o controle do K95 para bloquear a tecla Windows".into())
+            } else {
+                Ok(())
+            };
+        }
+        if self.windows_locked == locked {
+            return Ok(());
+        }
+        let result = (|| -> Result<(), String> {
+            let device = self.keyboard.handle.as_ref().unwrap();
+            for report in crate::keyboard_control::windows_routing(locked) {
+                keyboard_write(device, &report)?;
+            }
+            self.windows_locked = locked;
+            if !self.keyboard_palette.is_empty() {
+                let colors = self.keyboard_colors.palette(&self.keyboard_palette, locked);
+                for report in keyboard_reports(&colors) {
+                    keyboard_write(device, &report)?;
+                }
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                self.keyboard_control_error = None;
+                Ok(())
+            }
+            Err(error) => {
+                restore_keyboard(&self.keyboard);
+                self.keyboard.handle = None;
+                self.keyboard_input.stop();
+                self.windows_locked = false;
+                self.keyboard_palette.clear();
+                self.keyboard_control_error = Some(error.clone());
+                Err(error)
+            }
+        }
     }
     pub fn poll_microphone(&mut self) {
         if !self.receiver.iter().any(|r| r.headset_active()) {
@@ -241,7 +311,10 @@ impl Usb {
     }
     pub fn poll_headset_buttons(&mut self) -> Vec<crate::headset_button::Press> {
         let observation = self.microphone.button_observation();
-        self.receiver.iter_mut().filter_map(|receiver| receiver.poll_headset_button(observation.as_ref())).collect()
+        self.receiver
+            .iter_mut()
+            .filter_map(|receiver| receiver.poll_headset_button(observation.as_ref()))
+            .collect()
     }
     pub fn profile_button_status(&self) -> Vec<serde_json::Value> {
         let mut status = vec![self.keyboard_input.status(self.keyboard.handle.is_some())];
@@ -258,17 +331,22 @@ impl Usb {
             let initialize = self.keyboard.handle.is_none();
             let device = self.keyboard.connect()?;
             if initialize {
-                for report in keyboard_init() {
+                for report in keyboard_init(self.windows_locked) {
                     keyboard_write(device, &report)?;
                 }
             }
-            for report in keyboard_reports(colors) {
+            let palette = self.keyboard_colors.palette(colors, self.windows_locked);
+            for report in keyboard_reports(&palette) {
                 keyboard_write(device, &report)?;
             }
+            self.keyboard_palette = colors.clone();
+            self.keyboard_control_error = None;
         } else {
             self.keyboard_input.stop();
             restore_keyboard(&self.keyboard);
-            self.keyboard.handle = None
+            self.keyboard.handle = None;
+            self.windows_locked = false;
+            self.keyboard_palette.clear();
         }
         Ok(())
     }
@@ -361,8 +439,7 @@ fn cooling_payload(fans: &[HydroFan; 2], pump: u8) -> Result<[u8; 61], String> {
 // IDs select the event source, not characters or Windows scan codes.
 // ckb-next: keymap.h (N_KEYS_HW), device.h (IN_HID), device_keyboard.c.
 const KEYBOARD_INPUT_KEYS: usize = 152;
-const KEYBOARD_INPUT_HID: u8 = 0x80;
-fn keyboard_init() -> Vec<[u8; 65]> {
+fn keyboard_init(locked: bool) -> Vec<[u8; 65]> {
     let mut mode = [0; 65];
     mode[1..4].copy_from_slice(&[7, 4, 2]);
     let mut reports = vec![mode];
@@ -372,14 +449,9 @@ fn keyboard_init() -> Vec<[u8; 65]> {
         packet[1..4].copy_from_slice(&[7, 0x40, count as u8]);
         for pair in 0..count {
             packet[5 + pair * 2] = (start + pair) as u8;
-            // Only the dedicated profile key also emits Corsair reports.
-            // Preserve native HID routing for every international key.
-            packet[6 + pair * 2] = KEYBOARD_INPUT_HID
-                | if start + pair == crate::profile_buttons::K95_PROFILE_KEY {
-                    0x40
-                } else {
-                    0
-                };
+            // Only the three dedicated controls also emit Corsair reports.
+            // Windows lock suppresses only the two Windows keys, not AltGr.
+            packet[6 + pair * 2] = crate::keyboard_control::input_mode(start + pair, locked);
         }
         reports.push(packet);
     }
@@ -404,13 +476,22 @@ fn keyboard_write(device: &HidDevice, packet: &[u8; 65]) -> Result<(), String> {
 }
 fn restore_keyboard(port: &Port) {
     if let Some(device) = &port.handle {
-        let mut packet = [0; 65];
-        packet[1..4].copy_from_slice(&[7, 4, 1]);
-        for _ in 0..2 {
-            let _ = keyboard_write(device, &packet);
-            std::thread::sleep(std::time::Duration::from_millis(30));
+        for report in keyboard_restore_reports() {
+            let _ = keyboard_write(device, &report);
+            if report[1..4] == [7, 4, 1] {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
         }
     }
+}
+fn keyboard_restore_reports() -> Vec<[u8; 65]> {
+    // Explicitly release Windows-key routing before leaving software mode.
+    // No firmware profile or Windows registry setting is changed.
+    let mut reports = crate::keyboard_control::windows_routing(false).to_vec();
+    let mut mode = [0; 65];
+    mode[1..4].copy_from_slice(&[7, 4, 1]);
+    reports.extend([mode, mode]);
+    reports
 }
 impl Drop for Usb {
     fn drop(&mut self) {
@@ -551,7 +632,7 @@ mod tests {
     }
     #[test]
     fn keyboard_lighting_preserves_native_input() {
-        let init = keyboard_init();
+        let init = keyboard_init(false);
         assert_eq!(&init[0][1..4], &[7, 4, 2]);
         let commit = init
             .iter()
@@ -566,7 +647,7 @@ mod tests {
                 ids.push(packet[5 + pair * 2]);
                 assert_eq!(
                     packet[6 + pair * 2],
-                    if start_key_is_profile(packet[5 + pair * 2]) {
+                    if start_key_is_control(packet[5 + pair * 2]) {
                         0xc0
                     } else {
                         0x80
@@ -581,8 +662,33 @@ mod tests {
         assert_eq!(&init[commit + 1][1..6], &[7, 5, 8, 0, 1]);
         assert_eq!(init.len(), commit + 2);
     }
-    fn start_key_is_profile(id: u8) -> bool {
-        id as usize == crate::profile_buttons::K95_PROFILE_KEY
+    fn start_key_is_control(id: u8) -> bool {
+        crate::profile_buttons::k95_control_key(id as usize)
+    }
+    #[test]
+    fn teardown_restores_both_windows_keys_before_returning_to_hardware_mode() {
+        let reports = keyboard_restore_reports();
+        assert_eq!(reports.len(), 4);
+        assert_eq!(
+            reports[..2],
+            crate::keyboard_control::windows_routing(false)
+        );
+        assert!(reports[2..].iter().all(|r| r[1..4] == [7, 4, 1]));
+        let mut usb = Usb::default();
+        usb.windows_locked = true;
+        usb.keyboard_palette = vec![[5, 6, 7]];
+        usb.apply(&Frame::new(), &mut crate::Failures::new());
+        assert!(!usb.windows_locked);
+        assert!(usb.keyboard_palette.is_empty());
+    }
+    #[test]
+    fn lock_indicator_is_encoded_at_its_led_address_not_its_input_key_id() {
+        let colors = crate::keyboard_control::Colors::default();
+        let packets = keyboard_reports(&colors.palette(&[[0; 3]], true));
+        assert_eq!(packets[0][5 + 8], 255);
+        assert_eq!(packets[4][5 + 8], 0);
+        assert_eq!(packets[8][5 + 8], 0);
+        assert_eq!(packets[1][5 + 96 - 60], 0);
     }
     #[test]
     fn unavailable_ports_are_isolated() {

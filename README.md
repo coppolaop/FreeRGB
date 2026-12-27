@@ -79,6 +79,8 @@ Use Testar luzes para identificar cada conector sem precisar conferir os cabos. 
 
 ## Perfis, efeitos e botões
 
+O suporte nativo agora inclui K70 RGB MK.2, MK.2 SE e MK.2 Low Profile, além do Dark Core RGB Pro. Os novos modelos exigem habilitar seu canal de controle e ainda precisam de validação física. Em **Botões e atalhos**, a camada HID multimarcas permite associar botões laterais 4/5 e teclas extras F13–F24 a próximo perfil ou brilho +10%, por dispositivo e com ativação explícita. Consulte a [matriz de compatibilidade, limites e testes](docs/button-compatibility.md). Protocolos desconhecidos não recebem comandos de RGB, bloqueio ou mute por semelhança de nome.
+
 ### Iluminação e trava do K95
 
 O botão de iluminação aumenta o brilho global do perfil ativo em dez pontos percentuais por pressão. Quando o próximo valor ultrapassa 100%, volta a 0%. Segurar o botão não repete a ação. O botão de tranca bloqueia ou libera as teclas Windows do K95, preservando AltGr e as demais teclas. A trava funciona no Rust, inclusive com a janela minimizada, e permanece ao trocar de perfil. Encerrar o controle libera as teclas Windows.

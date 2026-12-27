@@ -5,6 +5,14 @@ const RGBModel=(()=>{
  const own=(object,key)=>Object.prototype.hasOwnProperty.call(object,key)
  const microphone=()=>({enabled:true,muted:'#ff0000',unmuted:'#00ff00'})
  const windowsLock=()=>({locked:'#ff0000',unlocked:'#00ff00'})
+ const nativeKeyboards=['corsair:k95-platinum','corsair:k70-mk2','corsair:k70-mk2-se','corsair:k70-mk2-lp']
+ function cleanButtons(value=[]){
+  if(!Array.isArray(value)||value.length>64)throw Error('Associações inválidas')
+  return value.map((b,i)=>{
+   if(!b||typeof b.source!=='string'||!b.source.startsWith('raw:')||b.source.length>4096||!['mouse4','mouse5',...Array.from({length:12},(_,n)=>'F'+(n+13))].includes(b.control)||!['profile','brightness'].includes(b.action)||value.slice(0,i).some(a=>a.source===b.source&&a.control===b.control))throw Error('Associação inválida')
+   return {source:b.source,control:b.control,action:b.action}
+  })
+ }
  function nextBrightness(value){
   if(!validInt(value,0,100))throw Error('Brilho inválido')
   return value+10>100?0:value+10
@@ -24,7 +32,7 @@ const RGBModel=(()=>{
    const fresh=!own(p.devices,d.id)
    if(fresh)p.devices[d.id]=settings()
    if(d.id==='corsair:virtuoso-se'&&!p.devices[d.id].microphone)p.devices[d.id].microphone=microphone()
-   if(d.id==='corsair:k95-platinum'&&!p.devices[d.id].windowsLock)p.devices[d.id].windowsLock=windowsLock()
+   if(nativeKeyboards.includes(d.id)&&!p.devices[d.id].windowsLock)p.devices[d.id].windowsLock=windowsLock()
    for(const out of d.outputs){
     if(own(p.channels,out.id)){
      const channel=p.channels[out.id]
@@ -63,7 +71,7 @@ const RGBModel=(()=>{
    if(!id||id.length>4096||['__proto__','constructor','prototype'].includes(id))throw Error('Identificador inválido')
    const s=cleanSettings(v)
    if(!channel&&id==='corsair:virtuoso-se')s.microphone=cleanMicrophone(v.microphone)
-   if(!channel&&id==='corsair:k95-platinum')s.windowsLock=cleanWindowsLock(v.windowsLock)
+   if(!channel&&nativeKeyboards.includes(id))s.windowsLock=cleanWindowsLock(v.windowsLock)
    if(channel){
     if(typeof v.enabled!=='boolean')throw Error('Canal inválido')
     s.enabled=v.enabled
@@ -103,12 +111,12 @@ const RGBModel=(()=>{
   return data.profiles.map(p=>normalize(p))
  }
  function load(text){
-  if(!text)return {version:2,profiles:[profile('Padrão'),profile('Jogos',2,'#00dcff'),profile('Trabalho',1,'#ffc078')],current:0,keys:[0,0,0,0]}
+  if(!text)return {version:2,profiles:[profile('Padrão'),profile('Jogos',2,'#00dcff'),profile('Trabalho',1,'#ffc078')],current:0,buttons:[],keys:[0,0,0,0]}
   const data=JSON.parse(text)
   const legacy=data.version!==2?cleanLinks(data.links||{}):null
   if(!Array.isArray(data.profiles)||!data.profiles.length||data.profiles.length>500)throw Error('Perfis inválidos')
   return {version:2,profiles:data.profiles.map(p=>normalize(p,legacy)),current:validInt(data.current,0,data.profiles.length-1)?data.current:0,
-   keys:Array.isArray(data.keys)&&data.keys.length===4&&data.keys.every(k=>validInt(k,0,12))?data.keys:[0,0,0,0]}
+   buttons:cleanButtons(data.buttons),keys:Array.isArray(data.keys)&&data.keys.length===4&&data.keys.every(k=>validInt(k,0,12))?data.keys:[0,0,0,0]}
  }
- return {profile,ensure,load,decode,settings,microphone,cleanMicrophone,windowsLock,nextBrightness}
+ return {profile,ensure,load,decode,settings,microphone,cleanMicrophone,windowsLock,nextBrightness,nativeKeyboards,cleanButtons}
 })()

@@ -6,6 +6,7 @@ const icon=n=>`<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="current
 const effects=['Onda arco-íris','Cor fixa','Respiração','Ciclo de cores','Piscar']
 const profile=RGBModel.profile
 let state=RGBModel.load(localStorage.freeRGB)
+state.buttons??=[]
 if(localStorage.freeRGB&&JSON.parse(localStorage.freeRGB).version!==2&&!localStorage.freeRGBBackupV1){
  localStorage.freeRGBBackupV1=localStorage.freeRGB
 }
@@ -20,30 +21,33 @@ const range=(obj,key,label)=>`<div class="row"><span class="label" style="color:
 let inventory=[],failures={},generation=0,scanning=false,sending=false
 let profileButtonStatus=[]
 let keyboardStatus={active:false,locked:false,error:null}
+let standardButtonStatus={devices:[],error:null}
+let registeredButtons='',syncingButtons=false
+const nativeKeyboard=()=>devices.find(d=>RGBModel.nativeKeyboards.includes(d.id))
 const controlled=out=>connected&&p?.channels[out.id]?.enabled&&!(out.key in failures)
 let edit
-function save(){localStorage.freeRGB=JSON.stringify(state);syncShortcuts()}
+function save(){localStorage.freeRGB=JSON.stringify(state);syncShortcuts();syncStandardButtons()}
 function toast(msg){clearTimeout(timer);$('output').hidden=false;$('output').textContent=msg;timer=setTimeout(()=>$('output').hidden=true,3500)}
 async function api(action,frame,args){
  return window.__TAURI__.core.invoke(action,frame?{frame,microphone:microphoneConfig(),keyboard:keyboardConfig()}:args||{})
 }
 function keyboardConfig(){
- const value=p.devices['corsair:k95-platinum']?.windowsLock||RGBModel.windowsLock()
+ const value=p.devices[nativeKeyboard()?.id]?.windowsLock||RGBModel.windowsLock()
  const rgb=hex=>[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16))
  return {locked:rgb(value.locked),unlocked:rgb(value.unlocked)}
 }
-function setKeyboardColor(key,value){p.devices['corsair:k95-platinum'].windowsLock[key]=value;lastFrame='';save()}
+function setKeyboardColor(key,value){const id=nativeKeyboard()?.id;if(!id)return;p.devices[id].windowsLock[key]=value;lastFrame='';save()}
 function drawKeyboardStatus(){
  const text=$('#windowsLockStatus'),button=$('#windowsLockAction')
- if(text)text.textContent=keyboardStatus.error?'Falha no controle do teclado: '+keyboardStatus.error:!keyboardStatus.active?'Habilite o controle do K95 para usar a trava.':keyboardStatus.locked?'Tecla Windows bloqueada':'Tecla Windows liberada'
+ if(text)text.textContent=keyboardStatus.error?'Falha no controle do teclado: '+keyboardStatus.error:!keyboardStatus.active?'Habilite o controle do teclado para usar a trava.':keyboardStatus.locked?'Tecla Windows bloqueada':'Tecla Windows liberada'
  if(button){button.textContent=keyboardStatus.locked?'Liberar tecla Windows':'Bloquear tecla Windows';button.disabled=!keyboardStatus.active}
 }
 async function refreshKeyboard(){
- if(!devices.some(d=>d.id==='corsair:k95-platinum'))return
+ if(!nativeKeyboard())return
  try{const status=await api('keyboard_status');if(typeof status?.locked==='boolean'){keyboardStatus=status;drawKeyboardStatus()}}catch{}
 }
 async function setKeyboardLock(locked){
- try{keyboardStatus=await api('keyboard_lock_set',null,{locked});drawKeyboardStatus()}
+ try{keyboardStatus=await api('keyboard_lock_set',null,{locked,source:nativeKeyboard()?.id});drawKeyboardStatus()}
  catch(error){toast('Não foi possível alterar a trava: '+String(error))}
 }
 function microphoneConfig(){
@@ -89,8 +93,9 @@ function draw(){
  if(page===2)html='<button class="primary" onclick="rename(-1)">+ Novo perfil</button>'+state.profiles.map((a,i)=>`<div class="panel row"><div><h3>${escape(a.name)}</h3><p>${effects[a.e]} · ${a.b}%</p></div><div class="actions"><button onclick="rename(${i})">Renomear</button><button onclick="choose(${i})" class="${a===p?'active':''}">${a===p?'Ativo':'Ativar'}</button></div></div>`).join('')
  if(page===3)html='<p>Atalhos globais enquanto o aplicativo estiver aberto. A tecla mantém sua função original. O mute usa os dispositivos padrão de áudio do Windows.</p>'+['Próximo perfil','Alternar iluminação','Silenciar microfone','Silenciar saída de áudio'].map((a,i)=>`<div class="panel row"><h3>${a}</h3><div class="actions"><select aria-label="${a}" onchange="bindKey(${i},+this.value)">${options(['Desativado',...Array.from({length:12},(_,j)=>'F'+(j+1))],state.keys[i])}</select><button onclick="run(${i})">Executar</button></div></div>`).join('')
  if(page===3){
-  const supported=devices.filter(d=>['corsair:k95-platinum','corsair:dark-core-pro-se'].includes(d.id))
-  if(supported.length)html='<div class="panel"><h2>Botões Corsair</h2><p>O botão de perfil do teclado e o botão abaixo da roda do mouse avançam o perfil global na ordem da lista. A atribuição é automática enquanto o FreeRGB controla a iluminação do periférico, inclusive com o aplicativo minimizado. No K95, o botão de iluminação aumenta o brilho global em 10 pontos percentuais e volta a 0 ao ultrapassar 100. O botão de tranca bloqueia ou libera as teclas Windows. Configure as cores do indicador no cartão do teclado.</p>'+supported.map(d=>{
+  html+=standardButtonsEditor()
+  const supported=devices.filter(d=>[...RGBModel.nativeKeyboards,'corsair:dark-core-pro-se','corsair:dark-core-pro'].includes(d.id))
+  if(supported.length)html='<div class="panel"><h2>Botões Corsair</h2><p>O botão de perfil do teclado e o botão abaixo da roda do mouse avançam o perfil global na ordem da lista. A atribuição é automática enquanto o FreeRGB controla a iluminação do periférico, inclusive com o aplicativo minimizado. Nos teclados compatíveis, o botão de iluminação aumenta o brilho global em 10 pontos percentuais e volta a 0 ao ultrapassar 100. O botão de tranca bloqueia ou libera as teclas Windows. Configure as cores do indicador no cartão do teclado.</p>'+supported.map(d=>{
    const matches=profileButtonStatus.filter(s=>s.source===d.id)
    const status=matches.find(s=>s.listening)||matches.find(s=>s.active)
    const message=status?.error?'Captura indisponível: '+status.error:status?.listening?'Pronto para trocar de perfil':'Aguardando controle de iluminação'
@@ -246,7 +251,7 @@ function editor(i,channel=-1){
   ${[1,2,4].includes(edit.e)?'<div class="row">Cor<input type="color" value="'+edit.color+'" oninput="edit.color=this.value;save()"></div>':''}
   ${global?range(edit,'s','Velocidade'):range(edit,'b','Brilho relativo')}
   ${!global&&d.id==='corsair:virtuoso-se'?microphoneEditor():''}
-  ${!global&&d.id==='corsair:k95-platinum'?keyboardEditor():''}
+  ${!global&&RGBModel.nativeKeyboards.includes(d.id)?keyboardEditor():''}
   <p style="margin-top:20px">Alterações salvas no perfil ${escape(p.name)}.</p><button class="primary" onclick="modal.close()">Concluir</button>`)
  if(!global){
   const select=$('dialog select')
@@ -257,8 +262,8 @@ function editor(i,channel=-1){
  refreshKeyboard()
 }
 function keyboardEditor(){
- const value=p.devices['corsair:k95-platinum'].windowsLock
- return `<div class="panel"><h3>Trava da tecla Windows</h3><p>O botão de tranca do K95 bloqueia ou libera as teclas Windows deste teclado. O LED do botão indica o estado, mesmo com o brilho global em zero. Trocar de perfil mantém a trava; encerrar o controle libera as teclas Windows.</p><div class="row"><label for="windowsUnlocked">Windows liberado</label><input id="windowsUnlocked" type="color" value="${value.unlocked}" oninput="setKeyboardColor('unlocked',this.value)"></div><div class="row"><label for="windowsLocked">Windows bloqueado</label><input id="windowsLocked" type="color" value="${value.locked}" oninput="setKeyboardColor('locked',this.value)"></div><p id="windowsLockStatus" role="status">${keyboardStatus.locked?'Tecla Windows bloqueada':'Tecla Windows liberada'}</p><button id="windowsLockAction" onclick="setKeyboardLock(!keyboardStatus.locked)" ${keyboardStatus.active?'':'disabled'}>${keyboardStatus.locked?'Liberar tecla Windows':'Bloquear tecla Windows'}</button></div>`
+ const value=p.devices[nativeKeyboard()?.id]?.windowsLock||RGBModel.windowsLock()
+ return `<div class="panel"><h3>Trava da tecla Windows</h3><p>O botão de tranca bloqueia ou libera as teclas Windows deste teclado. O LED do botão indica o estado, mesmo com o brilho global em zero. Trocar de perfil mantém a trava; encerrar o controle libera as teclas Windows.</p><div class="row"><label for="windowsUnlocked">Windows liberado</label><input id="windowsUnlocked" type="color" value="${value.unlocked}" oninput="setKeyboardColor('unlocked',this.value)"></div><div class="row"><label for="windowsLocked">Windows bloqueado</label><input id="windowsLocked" type="color" value="${value.locked}" oninput="setKeyboardColor('locked',this.value)"></div><p id="windowsLockStatus" role="status">${keyboardStatus.locked?'Tecla Windows bloqueada':'Tecla Windows liberada'}</p><button id="windowsLockAction" onclick="setKeyboardLock(!keyboardStatus.locked)" ${keyboardStatus.active?'':'disabled'}>${keyboardStatus.locked?'Liberar tecla Windows':'Bloquear tecla Windows'}</button></div>`
 }
 function microphoneEditor(){
  const value=p.devices['corsair:virtuoso-se'].microphone
@@ -345,9 +350,9 @@ window.freeRGBProfileButton=source=>{
  lastFrame=''
  toast('Perfil: '+p.name)
 }
-window.freeRGBKeyboardBrightness=(count=1)=>{
+window.freeRGBKeyboardBrightness=(count=1,source='corsair:k95-platinum')=>{
  if(!Number.isInteger(count)||count<1||count>64)return
- const keyboard=devices.find(d=>d.id==='corsair:k95-platinum')
+ const keyboard=devices.find(d=>d.id===source&&RGBModel.nativeKeyboards.includes(d.id))
  if(!keyboard?.outputs.some(controlled))return
  for(let i=0;i<count;i++)p.b=RGBModel.nextBrightness(p.b)
  lastFrame='';save()
@@ -358,7 +363,56 @@ window.freeRGBKeyboardBrightness=(count=1)=>{
 }
 async function refreshProfileButtons(){
  if(page!==3)return
- try{profileButtonStatus=await api('profile_button_status');if(page===3&&!modal.open)draw()}catch{}
+ try{
+  profileButtonStatus=await api('profile_button_status')
+  const status=await api('standard_button_status')
+  // Keep indices stable while the user is editing a device's association.
+  if(['SELECT','INPUT'].includes(document.activeElement?.tagName))return
+  const open=new Set([...document.querySelectorAll('details[data-hid-source][open]')].map(d=>d.dataset.hidSource))
+  if(Array.isArray(status?.devices))standardButtonStatus=status
+  if(page===3&&!modal.open){draw();for(const d of document.querySelectorAll('details[data-hid-source]'))d.open=open.has(d.dataset.hidSource)}
+ }catch{}
+}
+function standardButtonsEditor(){
+ const list=standardButtonStatus.devices
+ const saved=state.buttons.filter(b=>!list.some(d=>d.source===b.source))
+ const seen=standardButtonStatus.lastSeen,seenDevice=list.find(d=>d.source===seen?.[0])
+ return '<div class="panel"><h2>Botões HID de outras marcas e modelos</h2><p>Associe botões laterais 4/5 do mouse ou teclas extras F13–F24 a uma ação. Funciona com dispositivos que enviam esses eventos padronizados, inclusive Corsair, Logitech, Razer, SteelSeries e HyperX. Cada associação vale somente para o dispositivo selecionado. Após associar ou reconectar, pressione e solte uma vez para preparar o botão; as próximas pressões executam a ação. A função original no Windows é preservada.</p><p>Botões proprietários de DPI, perfil, iluminação, trava e mute dependem de um protocolo específico. Esta associação não controla o áudio nem o LED desses botões.</p>'+(standardButtonStatus.error?'<p role="status">'+escape(standardButtonStatus.error)+'</p>':'')+(seenDevice?'<p role="status">Último botão detectado: '+escape(seenDevice.name)+' · '+escape(seen[1])+'</p>':'<p>Pressione um botão lateral ou uma tecla extra para identificar sua origem.</p>')+(!list.length?'<p>Nenhum dispositivo HID elegível detectado.</p>':'')+list.map((d,i)=>`<details data-hid-source="${escape(d.source)}"><summary>${escape(d.name)} · dispositivo ${i+1}${seen?.[0]===d.source?' · Último botão detectado':''}</summary>${d.controls.map((control,j)=>{
+  const binding=state.buttons.find(b=>b.source===d.source&&b.control===control)
+  return `<div class="row"><label for="hid-${i}-${j}">${control==='mouse4'?'Botão lateral 4':control==='mouse5'?'Botão lateral 5':escape(control)}</label><select id="hid-${i}-${j}" onchange="bindStandardButton(${i},${j},this.value)">${[['','Desativado'],['profile','Próximo perfil'],['brightness','Brilho +10%']].map(([action,label])=>`<option value="${action}" ${(binding?.action||'')===action?'selected':''}>${label}</option>`).join('')}</select></div>`
+ }).join('')}</details>`).join('')+saved.map((b,i)=>`<p>Dispositivo desconectado · ${escape(b.control)} · ${b.action==='profile'?'Próximo perfil':'Brilho +10%'} <button onclick="removeStandardButton(${i})">Remover associação</button></p>`).join('')+'</div>'
+}
+function bindStandardButton(deviceIndex,controlIndex,action){
+ const device=standardButtonStatus.devices[deviceIndex],control=device?.controls[controlIndex]
+ if(!control)return
+ const bindings=state.buttons.filter(b=>b.source!==device.source||b.control!==control)
+ if(action)bindings.push({source:device.source,control,action})
+ state.buttons=RGBModel.cleanButtons(bindings);save()
+}
+function removeStandardButton(index){
+ const saved=state.buttons.filter(b=>!standardButtonStatus.devices.some(d=>d.source===b.source))
+ state.buttons=state.buttons.filter(b=>b!==saved[index]);save();draw()
+}
+async function syncStandardButtons(){
+ if(syncingButtons)return
+ syncingButtons=true
+ try{
+  while(registeredButtons!==JSON.stringify(state.buttons)){
+   const bindings=structuredClone(state.buttons),value=JSON.stringify(bindings)
+   await api('standard_button_bindings',null,{bindings})
+   registeredButtons=value
+  }
+ }catch{registeredButtons='';toast('Associações de botões indisponíveis')}
+ finally{syncingButtons=false}
+}
+window.freeRGBStandardButton=async event=>{
+ if(modal.open||scanning||trial||!Number.isSafeInteger(event?.id))return
+ try{
+  const binding=await api('standard_button_take',null,{id:event.id})
+  if(modal.open||scanning||trial||!binding||!state.buttons.some(b=>b.source===binding.source&&b.control===binding.control&&b.action===binding.action))return
+  if(binding.action==='profile')run(0)
+  else if(binding.action==='brightness'){p.b=RGBModel.nextBrightness(p.b);lastFrame='';save();draw();toast('Brilho global: '+p.b+'%')}
+ }catch{}
 }
 setInterval(refreshProfileButtons,1500)
 setInterval(refreshMicrophone,1000)

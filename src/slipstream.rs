@@ -4,6 +4,9 @@ use hidapi::{HidApi, HidDevice};
 use std::ffi::CString;
 
 const MOUSE: u16 = 0x1b7e;
+const MOUSE_PRO: u16 = 0x1b80;
+fn is_mouse(pid: u16) -> bool { matches!(pid, MOUSE | MOUSE_PRO) }
+fn mouse_source(pid: u16) -> &'static str { if pid == MOUSE_PRO { "corsair:dark-core-pro" } else { "corsair:dark-core-pro-se" } }
 const HEADSET: u16 = 0x0a3d;
 
 struct Peripheral {
@@ -127,13 +130,25 @@ fn headset_selector(peers: &[Peripheral]) -> Option<u8> {
     let selector = found.next()?.endpoint.checked_sub(8)?;
     (selector <= 4 && found.next().is_none()).then_some(selector)
 }
+fn mouse_selector(peers: &[Peripheral]) -> Option<u8> {
+    let mut found = peers.iter().filter(|p| is_mouse(p.pid));
+    let selector = found.next()?.endpoint.checked_sub(8)?;
+    (selector <= 4 && found.next().is_none()).then_some(selector)
+}
+fn discard_ambiguous_peers(peers: &mut Vec<Peripheral>, known: &[(u8,u16)]) -> Vec<&'static str> {
+    // Discovery may already have suppressed duplicate display names. Count the
+    // physical endpoints, not the deduplicated UI list, before enabling input.
+    let rejected: Vec<_> = peers.iter().filter(|p| known.iter().filter(|(_,pid)| *pid == p.pid).count() != 1).map(|p| p.name).collect();
+    peers.retain(|p| !rejected.contains(&p.name));
+    rejected
+}
 
 fn colors(pid: u16, palette: &[[u8; 3]], microphone: [u8; 3]) -> Vec<u8> {
-    let count = if pid == MOUSE { 12 } else { 3 };
+    let count = if is_mouse(pid) { 12 } else { 3 };
     let mut packet = vec![0; 6 + 3 * count];
     packet[0] = 6;
     packet[2] = (3 * count) as u8;
-    let zones = if pid == MOUSE { 8 } else { 2 };
+    let zones = if is_mouse(pid) { 8 } else { 2 };
     for i in 0..zones {
         let c = sample(palette, i, zones);
         for channel in 0..3 {
@@ -153,7 +168,7 @@ impl Peripheral {
     fn transport<'a>(&self, dev: &'a HidDevice) -> Transport<'a> {
         Transport {
             dev,
-            mouse_usb: self.endpoint == 8 && self.pid == MOUSE,
+            mouse_usb: self.endpoint == 8 && is_mouse(self.pid),
         }
     }
     fn restore(&mut self, dev: &HidDevice) {
@@ -209,7 +224,10 @@ impl Receiver {
                         .map(|p| p.endpoint);
                 retain_peer_sessions(&mut old.peers, &mut receiver.peers);
                 std::mem::swap(&mut old.device, &mut receiver.device);
-                std::mem::swap(&mut old.profile_input, &mut receiver.profile_input);
+                if mouse_selector(&old.peers) == mouse_selector(&receiver.peers) {
+                    if let Some(input) = old.profile_input.as_mut() { input.stop(); }
+                    std::mem::swap(&mut old.profile_input, &mut receiver.profile_input);
+                }
                 if same_headset {
                     old.headset_input.cancel();
                     std::mem::swap(&mut old.headset_input, &mut receiver.headset_input);
@@ -232,11 +250,20 @@ impl Receiver {
                 {
                     "Virtuoso RGB Wireless SE · USB"
                 }
-                MOUSE if info.interface_number() == 1 && info.usage_page() >= 0xff00 => {
-                    "Dark Core RGB Pro SE · USB"
+                MOUSE | MOUSE_PRO if info.interface_number() == 1 && info.usage_page() == 0xff42 && info.usage() == 1 => {
+                    if pid == MOUSE_PRO { "Dark Core RGB Pro · USB" } else { "Dark Core RGB Pro SE · USB" }
                 }
                 _ => continue,
             };
+            let matching = api.device_list().filter(|d| {
+                d.vendor_id() == info.vendor_id() && d.product_id() == pid
+                    && d.interface_number() == info.interface_number()
+                    && d.usage_page() == info.usage_page() && d.usage() == info.usage()
+            }).count();
+            if matching != 1 {
+                scan.inventory.push(format!("{name}: interfaces físicas ambíguas; controle desativado"));
+                continue;
+            }
             if scan.targets.iter().any(|n| n == name) {
                 continue;
             }
@@ -251,7 +278,7 @@ impl Receiver {
                         }
                         input
                     },
-                    profile_input: if pid == MOUSE {
+                    profile_input: if is_mouse(pid) {
                         let mut input = crate::profile_buttons::Input::new(
                             crate::profile_buttons::Kind::MouseUsb,
                         );
@@ -280,13 +307,18 @@ impl Receiver {
         ports
     }
     fn wireless(api: &HidApi, scan: &mut Scan) -> Option<Self> {
-        let info = api.device_list().find(|d| {
+        let candidates: Vec<_> = api.device_list().filter(|d| {
             d.vendor_id() == 0x1b1c
                 && d.product_id() == 0x0a3e
                 && d.interface_number() == 3
                 && d.usage_page() == 0xff42
                 && d.usage() == 1
-        })?;
+        }).collect();
+        if candidates.len() != 1 {
+            if candidates.len() > 1 { scan.inventory.push("Slipstream: múltiplos receptores; controle nativo desativado por ambiguidade".into()); }
+            return None;
+        }
+        let info = candidates[0];
         let device = info
             .open_device(api)
             .map_err(|e| scan.inventory.push(format!("Slipstream indisponível: {e}")))
@@ -303,6 +335,7 @@ impl Receiver {
             };
             let name = match pid {
                 MOUSE => "Dark Core RGB Pro SE · Slipstream",
+                MOUSE_PRO => "Dark Core RGB Pro · Slipstream",
                 HEADSET => "Virtuoso RGB Wireless SE · Slipstream",
                 _ => continue,
             };
@@ -329,8 +362,13 @@ impl Receiver {
                 microphone_color: [0; 3],
             });
         }
+        let ambiguous = discard_ambiguous_peers(&mut peers,&known);
+        if !ambiguous.is_empty() {
+            scan.inventory.push("Slipstream: periféricos com a mesma identidade; controle desses modelos desativado".into());
+            scan.targets.retain(|name| !ambiguous.contains(&name.as_str()));
+        }
         let mut profile_input =
-            crate::profile_buttons::Input::new(crate::profile_buttons::Kind::MouseWireless);
+            crate::profile_buttons::Input::new(crate::profile_buttons::Kind::MouseWireless(mouse_selector(&peers).unwrap_or(255)));
         profile_input.discover(api, info);
         Some(Self {
             path: info.path().to_owned(),
@@ -358,7 +396,7 @@ impl Receiver {
         let found: Vec<_> = (9..=12)
             .filter_map(|endpoint| {
                 let pid = port.identify(endpoint).ok()?;
-                matches!(pid, MOUSE | HEADSET).then_some((endpoint, pid))
+                matches!(pid, MOUSE | MOUSE_PRO | HEADSET).then_some((endpoint, pid))
             })
             .collect();
         found != self.known
@@ -381,7 +419,7 @@ impl Receiver {
         }
     }
     fn mouse_active(&self) -> bool {
-        self.peers.iter().any(|p| p.pid == MOUSE && p.active)
+        self.peers.iter().any(|p| is_mouse(p.pid) && p.active)
     }
     pub fn headset_active(&self) -> bool {
         self.peers.iter().any(|p| p.pid == HEADSET && p.active)
@@ -410,16 +448,21 @@ impl Receiver {
     }
     pub fn poll_profile_buttons(&mut self, events: &mut Vec<&'static str>) {
         let active = self.mouse_active();
+        let source = self.peers.iter().find(|p| is_mouse(p.pid)).map(|p| mouse_source(p.pid));
         if let Some(input) = &mut self.profile_input {
             for _ in 0..input.poll(active) {
-                events.push("corsair:dark-core-pro-se");
+                if let Some(source) = source { events.push(source); }
             }
         }
     }
     pub fn profile_button_status(&self) -> Option<serde_json::Value> {
         self.profile_input
             .as_ref()
-            .map(|input| input.status(self.mouse_active()))
+            .map(|input| {
+                let mut status = input.status(self.mouse_active());
+                if let Some(peer) = self.peers.iter().find(|p| is_mouse(p.pid)) { status["source"] = serde_json::json!(mouse_source(peer.pid)); }
+                status
+            })
     }
 }
 impl Drop for Receiver {
@@ -432,6 +475,28 @@ impl Drop for Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mouse_model_and_notification_source_are_explicit_and_unique() {
+        for pid in [MOUSE, MOUSE_PRO] {
+            assert!(is_mouse(pid));
+            assert_eq!(colors(pid,&[[12,34,56]],[255,0,0]), colors(MOUSE,&[[12,34,56]],[0,255,0]));
+            assert_eq!(mouse_selector(&[peer(HEADSET,9,true),peer(pid,10,true)]),Some(2));
+            assert_eq!(mouse_selector(&[peer(pid,9,true),peer(MOUSE_PRO,10,true)]),None);
+        }
+        for pid in [HEADSET, 0x1b35, 0x1b4b, 0x1b5e, 0xffff] { assert!(!is_mouse(pid)); }
+        assert_eq!(mouse_source(MOUSE_PRO),"corsair:dark-core-pro");
+        assert_eq!(mouse_source(MOUSE),"corsair:dark-core-pro-se");
+        assert_eq!(mouse_selector(&[peer(HEADSET,9,true)]),None);
+    }
+    #[test]
+    fn duplicate_physical_peers_are_rejected_even_after_display_name_deduplication() {
+        let mut peers=vec![peer(HEADSET,9,false),peer(MOUSE,11,false)];
+        let rejected=discard_ambiguous_peers(&mut peers,&[(9,HEADSET),(10,HEADSET),(11,MOUSE)]);
+        assert_eq!(rejected.len(),1);
+        assert_eq!(headset_selector(&peers),None);
+        assert_eq!(mouse_selector(&peers),Some(3));
+        assert!(discard_ambiguous_peers(&mut peers,&[(11,MOUSE)]).is_empty());
+    }
     #[test]
     fn headset_existing_lighting_handle_still_requires_successful_color_write() {
         for (open_status, write_status, expected, count) in [

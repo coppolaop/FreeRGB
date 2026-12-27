@@ -57,7 +57,7 @@ impl KeyboardEdges {
 pub enum Kind {
     Keyboard,
     MouseUsb,
-    MouseWireless,
+    MouseWireless(u8),
 }
 
 impl Kind {
@@ -74,11 +74,11 @@ impl Kind {
             }
             // Windows preserves numbered report IDs. Bragi mouse events use
             // 00 02 over USB and a receiver device selector (01/02) wirelessly.
-            Self::MouseUsb if report.len() >= 6 && report[..2] == [0, 2] => {
+            Self::MouseUsb if matches!(report.len(), 6 | 64) && report[..2] == [0, 2] => {
                 Some(report[2] & 0x80 != 0)
             }
-            Self::MouseWireless
-                if report.len() >= 6 && matches!(report[0], 1 | 2) && report[1] == 2 =>
+            Self::MouseWireless(selector)
+                if matches!(report.len(), 6 | 64) && selector <= 4 && report[0] == selector && report[1] == 2 =>
             {
                 Some(report[2] & 0x80 != 0)
             }
@@ -177,7 +177,7 @@ impl Input {
         let mut edge = std::mem::take(&mut self.edge);
         let mut events = 0;
         let mut reports = 0;
-        self.read_reports(active, |report, fresh| {
+        let ok = self.read_reports(active, |report, fresh| {
             if let Some(pressed) = kind.pressed(report) {
                 reports += 1;
                 if edge.update(pressed) && !fresh {
@@ -185,8 +185,10 @@ impl Input {
                 }
             }
         });
-        if active && self.device.is_some() {
+        if ok {
             self.edge = edge;
+        } else {
+            events = 0;
         }
         self.reports += reports;
         self.events += events as u64;
@@ -279,20 +281,22 @@ impl Input {
 pub fn diagnostics() -> Result<serde_json::Value, String> {
     let api = HidApi::new().map_err(|e| e.to_string())?;
     let bindings: Vec<_> = api.device_list().filter_map(|d| {
-        let kind = match (d.product_id(), d.usage_page(), d.usage()) {
-            (0x1b2d, 0xffc2, 4) => Kind::Keyboard,
-            (0x1b7e, 0xff42, 1) => Kind::MouseUsb,
-            (0x0a3e, 0xff42, 1) => Kind::MouseWireless,
+        let kind = if crate::button_devices::control(d.vendor_id(),d.product_id(),d.interface_number(),d.usage_page(),d.usage()).is_some() { Kind::Keyboard } else { match (d.product_id(), d.usage_page(), d.usage()) {
+            (0x1b7e | 0x1b80, 0xff42, 1) => Kind::MouseUsb,
+            (0x0a3e, 0xff42, 1) => Kind::MouseWireless(255),
             _ => return None,
-        };
+        }};
         if d.vendor_id() != 0x1b1c { return None; }
         let mut input = Input::new(kind);
         input.discover(&api, d);
-        Some(serde_json::json!({"transport": format!("{kind:?}"), "status": input.status(false)}))
+        let mut status = input.status(false);
+        if let Some(k) = crate::button_devices::keyboard(d.vendor_id(),d.product_id()) { status["source"] = serde_json::json!(k.id); }
+        else if d.product_id() == 0x1b80 { status["source"] = serde_json::json!("corsair:dark-core-pro"); }
+        Some(serde_json::json!({"transport": format!("{kind:?}"), "status": status}))
     }).collect();
     Ok(
         serde_json::json!({"bindings": bindings, "interfaces": api.device_list()
-        .filter(|d| d.vendor_id() == 0x1b1c && matches!(d.product_id(), 0x1b2d | 0x1b7e | 0x0a3e))
+        .filter(|d| d.vendor_id() == 0x1b1c && (crate::button_devices::keyboard(d.vendor_id(),d.product_id()).is_some() || matches!(d.product_id(), 0x1b7e | 0x1b80 | 0x0a3e)))
         .map(|d| serde_json::json!({
             "product": d.product_string(), "pid": format!("{:04X}", d.product_id()),
             "interface": d.interface_number(), "usagePage": d.usage_page(), "usage": d.usage(),
@@ -367,7 +371,7 @@ mod tests {
                 let mut report = [0; 64];
                 report[..4].copy_from_slice(&[3, selector, 2, status]);
                 assert_eq!(Kind::MouseUsb.pressed(&report), None);
-                assert_eq!(Kind::MouseWireless.pressed(&report), None);
+                assert_eq!(Kind::MouseWireless(2).pressed(&report), None);
             }
         }
     }
@@ -425,11 +429,11 @@ mod tests {
     fn receiver_rejects_keyboard_battery_and_command_responses() {
         for selector in [1, 2] {
             assert_eq!(
-                Kind::MouseWireless.pressed(&[selector, 2, 0x80, 0, 0, 0]),
+                Kind::MouseWireless(selector).pressed(&[selector, 2, 0x80, 0, 0, 0]),
                 Some(true)
             );
             assert_eq!(
-                Kind::MouseWireless.pressed(&[selector, 2, 0x60, 0, 0, 0]),
+                Kind::MouseWireless(selector).pressed(&[selector, 2, 0x60, 0, 0, 0]),
                 Some(false)
             );
         }
@@ -440,10 +444,15 @@ mod tests {
         ] {
             // Battery notifications have a different type (01) and cannot
             // generate a release or press in the profile state machine.
-            assert_eq!(Kind::MouseWireless.pressed(&report), None);
+            assert_eq!(Kind::MouseWireless(2).pressed(&report), None);
         }
         assert_eq!(Kind::MouseUsb.pressed(&[0, 2, 0x80]), None);
         assert_eq!(Kind::MouseUsb.pressed(&[2, 2, 0x80, 0, 0, 0]), None);
+        for wrong in [0,1,3,4,255] {
+            assert_eq!(Kind::MouseWireless(2).pressed(&[wrong,2,0x80,0,0,0]),None);
+        }
+        assert_eq!(Kind::MouseWireless(255).pressed(&[2,2,0x80,0,0,0]),None);
+        assert_eq!(Kind::MouseUsb.pressed(&[0,2,0x80,0,0,0,0]),None);
     }
     #[test]
     fn reconnect_baseline_does_not_repeat_a_held_button() {

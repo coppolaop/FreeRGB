@@ -7,6 +7,35 @@ vm.runInContext(fs.readFileSync('ui/model.js','utf8')+'\nthis.RGBModel=RGBModel'
 const model=context.RGBModel
 const device=(id,key=id)=>({id,name:id,outputs:[{id:id+'/rgb',key,name:'RGB',enabled:true,legacyIndex:0}]})
 
+test('documented Corsair keyboard variants preserve separate configurable lock colors',()=>{
+ const registry=fs.readFileSync('src/button_devices.rs','utf8')
+ assert.deepEqual(Array.from(model.nativeKeyboards).sort(),[...registry.matchAll(/id: "([^"]+)"/g)].map(m=>m[1]).sort())
+ for(const id of model.nativeKeyboards){
+  const p=model.profile(id)
+  model.ensure(p,[device(id)])
+  assert.equal(p.devices[id].windowsLock.locked,'#ff0000')
+  p.devices[id].windowsLock.unlocked='#123456'
+  assert.equal(model.decode(JSON.stringify({profiles:[p]}))[0].devices[id].windowsLock.unlocked,'#123456')
+ }
+ const p=model.profile('Unsupported')
+ model.ensure(p,[device('corsair:k100')])
+ assert.equal(p.devices['corsair:k100'].windowsLock,undefined)
+})
+
+test('standard HID bindings are opt-in, source bound, limited and survive restart',()=>{
+ const p=model.profile('Bindings')
+ assert.deepEqual(Array.from(model.cleanButtons()),[])
+ const buttons=[{source:'raw:mouse:device-a',control:'mouse4',action:'profile'}, {source:'raw:mouse:device-b',control:'mouse4',action:'brightness'}]
+ const restored=model.load(JSON.stringify({version:2,profiles:[p],buttons}))
+ assert.equal(JSON.stringify(restored.buttons),JSON.stringify(buttons))
+ for(const control of ['mouse1','mouse2','mouse3','F1','F12','F25','mute','capture','windowsLock'])assert.throws(()=>model.cleanButtons([{...buttons[0],control}]))
+ for(const action of ['mute','unmute','mic','sound','windowsLock',2])assert.throws(()=>model.cleanButtons([{...buttons[0],action}]))
+ assert.throws(()=>model.cleanButtons([buttons[0],buttons[0]]))
+ assert.throws(()=>model.cleanButtons([{...buttons[0],source:'Logitech'}]))
+ assert.throws(()=>model.cleanButtons(Array(65).fill(buttons[0])))
+ for(let n=13;n<=24;n++)assert.equal(model.cleanButtons([{...buttons[0],control:'F'+n}])[0].control,'F'+n)
+})
+
 test('K95 brightness increments exactly ten points and wraps only above one hundred',()=>{
  for(let value=0;value<=100;value++)assert.equal(model.nextBrightness(value),value+10>100?0:value+10)
  assert.equal(model.nextBrightness(85),95)

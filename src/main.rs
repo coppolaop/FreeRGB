@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 mod cooling;
+mod button_devices;
+mod standard_buttons;
 mod corsair;
 mod inventory;
 mod keyboard_control;
@@ -228,11 +230,14 @@ fn keyboard_status(state: tauri::State<'_, Mutex<Controllers>>) -> serde_json::V
     state.lock().unwrap().usb.keyboard_status()
 }
 #[tauri::command]
-async fn keyboard_lock_set(locked: bool, state: tauri::State<'_, Mutex<Controllers>>) -> Result<serde_json::Value, String> {
+async fn keyboard_lock_set(locked: bool, source: Option<String>, state: tauri::State<'_, Mutex<Controllers>>) -> Result<serde_json::Value, String> {
     if cfg!(debug_assertions) && std::env::args().any(|a| a == "--autoteste") {
         return Err("Alterações de teclado bloqueadas no autoteste".into());
     }
     let mut controllers = state.lock().unwrap();
+    if source.as_deref().is_some_and(|source| source != controllers.usb.keyboard_source()) {
+        return Err("O teclado de origem mudou; atualize a lista".into());
+    }
     controllers.usb.set_windows_locked(locked)?;
     Ok(controllers.usb.keyboard_status())
 }
@@ -289,6 +294,19 @@ fn shortcuts(keys: [u8; 4], state: tauri::State<'_, Keys>) -> Result<(), String>
 #[tauri::command]
 fn profile_button_status(state: tauri::State<'_, Mutex<Controllers>>) -> Vec<serde_json::Value> {
     state.lock().unwrap().usb.profile_button_status()
+}
+
+#[tauri::command]
+fn standard_button_status(state: tauri::State<'_, standard_buttons::Shared>) -> serde_json::Value {
+    state.lock().unwrap().status()
+}
+#[tauri::command]
+fn standard_button_bindings(bindings: Vec<standard_buttons::Binding>, state: tauri::State<'_, standard_buttons::Shared>) -> Result<u64, String> {
+    state.lock().unwrap().configure(bindings)
+}
+#[tauri::command]
+fn standard_button_take(id: u64, state: tauri::State<'_, standard_buttons::Shared>) -> Option<standard_buttons::Binding> {
+    state.lock().unwrap().take(id, Instant::now())
 }
 
 #[tauri::command]
@@ -438,6 +456,11 @@ fn startup_set(enabled: bool) -> Result<(), String> {
 
 fn main() {
     let arguments: Vec<_> = std::env::args().collect();
+    if arguments.iter().any(|a| a == "--standard-buttons-diagnostics") {
+        let result = standard_buttons::diagnostics();
+        let _ = std::fs::write("target/standard-buttons-diagnostics.json", serde_json::to_vec_pretty(&result).unwrap());
+        return;
+    }
     if arguments.iter().any(|a| a == "--microphone-input-trace") {
         if let Err(error) = microphone::input_trace() {
             let _ = std::fs::write("target/microphone-input-trace-error.txt", error);
@@ -552,6 +575,7 @@ fn main() {
         })
         .manage(Mutex::new(Controllers::default()))
         .manage(keys.clone())
+        .manage(standard_buttons::Shared::default())
         .manage(Mutex::new(cooling::Cooling::new()))
         .setup(move |app| {
             let automated=cfg!(debug_assertions)&&std::env::args().any(|a|a=="--autoteste");
@@ -580,6 +604,10 @@ fn main() {
             }
             let window = app.get_webview_window("main").unwrap();
             if !automated {
+                let input_window = window.clone();
+                standard_buttons::start(app.state::<standard_buttons::Shared>().inner().clone(), move |event| {
+                    let _ = input_window.eval(&format!("window.freeRGBStandardButton?.({event})"));
+                });
                 let handle = app.handle().clone();
                 let input_window = window.clone();
                 std::thread::spawn(move || {
@@ -587,15 +615,15 @@ fn main() {
                   let mut last_trace = Instant::now();
                   loop {
                     let controller_state = handle.state::<Mutex<Controllers>>();
-                    let (events, brightness, presses, status) = if let Ok(mut controllers) = controller_state.try_lock() {
+                    let (events, brightness, keyboard_source, presses, status) = if let Ok(mut controllers) = controller_state.try_lock() {
                         let events = controllers.usb.poll_profile_buttons();
                         let brightness = controllers.usb.take_brightness_presses();
                         let presses = controllers.usb.poll_headset_buttons();
                         controllers.usb.poll_microphone();
                         let status = (trace && last_trace.elapsed() >= Duration::from_secs(1))
                             .then(|| controllers.usb.profile_button_status());
-                        (events, brightness, presses, status)
-                    } else { (Vec::new(), 0, Vec::new(), None) };
+                        (events, brightness, controllers.usb.keyboard_source(), presses, status)
+                    } else { (Vec::new(), 0, "", Vec::new(), None) };
                     // Preserve microphone state if multiple sources produced
                     // conflicting intents. No cached action or retry queue.
                     if presses.len() == 1 {
@@ -618,7 +646,8 @@ fn main() {
                         let _ = input_window.eval(&format!("window.freeRGBProfileButton?.({source})"));
                     }
                     if brightness > 0 {
-                        let _ = input_window.eval(&format!("window.freeRGBKeyboardBrightness?.({brightness})"));
+                        let source = serde_json::to_string(keyboard_source).unwrap();
+                        let _ = input_window.eval(&format!("window.freeRGBKeyboardBrightness?.({brightness},{source})"));
                     }
                     std::thread::sleep(Duration::from_millis(20));
                   }
@@ -648,6 +677,9 @@ fn main() {
             frame,
             shortcuts,
             profile_button_status,
+            standard_button_status,
+            standard_button_bindings,
+            standard_button_take,
             microphone_status,
             keyboard_status,
             keyboard_lock_set,

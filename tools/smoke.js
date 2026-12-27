@@ -25,10 +25,13 @@
   const frames=[]
   const audioCommands=[]
   const keyboardCommands=[]
+  let standardPermission=null
   let simulatedLock=false
   api=async(action,frame,args)=>{
    if(action==='frame')frames.push(structuredClone(frame))
    if(action==='profile_button_status')return []
+   if(action==='standard_button_status')return structuredClone(standardButtonStatus)
+   if(action==='standard_button_take'){const value=standardPermission;standardPermission=null;return value}
    if(['mic','sound'].includes(action)){audioCommands.push(action);return false}
    if(action==='keyboard_lock_set'){simulatedLock=args.locked;keyboardCommands.push(args.locked)}
    if(['keyboard_lock_set','keyboard_status'].includes(action))return {locked:simulatedLock,active:true,error:null}
@@ -40,7 +43,7 @@
   })
   const a=fixture('Simulado A','Teclado de outro computador','keyboard','peripheral',true)
   const b=fixture('Simulado B','Fita RGB de outro computador','generic','other',false)
-  state={version:2,profiles:[profile('Teste automatizado')],current:0,keys:[0,0,0,0]}
+  state={version:2,profiles:[profile('Teste automatizado')],current:0,buttons:[],keys:[0,0,0,0]}
   const detect=list=>{discovery.onResult({devices:list,inventory:[]});draw()}
   detect([a,b])
   check(document.querySelectorAll('.card').length===2,'lista dinâmica em outro computador')
@@ -175,7 +178,45 @@
   check(state.current===1,'troca suspensa durante redetecção')
   detect([]);window.freeRGBProfileButton(mouse.id)
   check(state.current===1,'evento de periférico desconectado ignorado')
-  check(audioCommands.length===0,'perfis, redetecção, editor e atualizações não alteram áudio')
+  for(const id of RGBModel.nativeKeyboards.filter(id=>id!=='corsair:k95-platinum')){
+   const variant=fixture(id,'Corsair variante simulada','keyboard','peripheral',true)
+   detect([variant]);editor(0)
+   check(!!document.querySelector('#windowsLocked'),'editor da trava disponível para '+id)
+   setKeyboardColor('locked','#abcdef')
+   check(keyboardConfig().locked.join(',')==='171,205,239','cores da variante são independentes')
+   await new Promise(resolve=>{modal.addEventListener('close',resolve,{once:true});modal.close()})
+   p.b=90;window.freeRGBKeyboardBrightness(1,id)
+   check(p.b===100,'brilho aceita origem da variante')
+   window.freeRGBKeyboardBrightness(1,'corsair:unsupported')
+   check(p.b===100,'origem não suportada ignorada')
+  }
+  state.buttons=[]
+  standardButtonStatus={devices:[{source:'raw:mouse:a',name:'Mouse A',controls:['mouse4','mouse5']},{source:'raw:mouse:b',name:'Mouse B',controls:['mouse4']}],error:null}
+  go(3)
+  check(document.querySelector('#hid-0-0').value==='','HID começa desativado')
+  bindStandardButton(0,0,'profile')
+  check(state.buttons.length===1&&state.buttons[0].source==='raw:mouse:a','associação explícita por dispositivo')
+  const beforeStandard=state.current
+  standardPermission={source:'raw:mouse:b',control:'mouse4',action:'profile'}
+  await window.freeRGBStandardButton({id:1})
+  check(state.current===beforeStandard,'evento de outro dispositivo ignorado')
+  standardPermission={...state.buttons[0]}
+  await window.freeRGBStandardButton({id:2})
+  check(state.current===(beforeStandard+1)%state.profiles.length,'associação HID válida avança uma vez')
+  const afterStandard=state.current
+  await window.freeRGBStandardButton({id:2})
+  check(state.current===afterStandard,'token HID repetido não executa')
+  bindStandardButton(0,0,'brightness')
+  p.b=100;standardPermission={...state.buttons[0]}
+  await window.freeRGBStandardButton({id:3})
+  check(p.b===0,'brilho HID volta a zero')
+  standardPermission={...state.buttons[0],action:'mic'}
+  await window.freeRGBStandardButton({id:4})
+  bindStandardButton(0,0,'')
+  standardPermission={source:'raw:mouse:a',control:'mouse4',action:'profile'}
+  await window.freeRGBStandardButton({id:5})
+  check(state.current===afterStandard,'ação de vínculo removido ignorada')
+  check(audioCommands.length===0,'perfis, HID, redetecção, editor e atualizações não alteram áudio')
   state.keys=[0,0,5,0]
   window.freeRGBShortcut(2,6)
   window.freeRGBShortcut(2)
@@ -186,6 +227,6 @@
   window.freeRGBShortcut(2,5)
   check(audioCommands.length===1,'atalho desativado não executa evento antigo')
   result+=' '+JSON.stringify({devices:detected.map(d=>({name:d.name,outputs:d.outputs.length}))})
- }catch(error){result=String(error)}
+ }catch(error){result=String(error.stack||error)}
  await invoke('smoke_result',{result})
 })()

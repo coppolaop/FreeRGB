@@ -133,7 +133,7 @@ impl Input {
     }
     pub fn discover(&mut self, api: &hidapi::HidApi, info: &hidapi::DeviceInfo) {
         let mut reader =
-            crate::profile_buttons::Input::new(crate::profile_buttons::Kind::MouseWireless);
+            crate::profile_buttons::Input::new(crate::profile_buttons::Kind::MouseWireless(255));
         reader.discover(api, info);
         self.reader = Some(reader);
     }

@@ -60,7 +60,9 @@ pub fn describe(targets: &[String]) -> Vec<Device> {
             String,
             bool,
             Option<usize>,
-        ) = match root {
+        ) = if let Some(k) = crate::button_devices::KEYBOARDS.iter().find(|k| k.name == root) {
+            (k.id.into(), root, "Corsair", "keyboard", "peripheral", "rgb".into(), "Iluminação".into(), k.pid == 0x1b2d, (k.pid == 0x1b2d).then_some(0))
+        } else { match root {
             "K95 RGB Platinum" => (
                 "corsair:k95-platinum".into(),
                 root,
@@ -82,6 +84,10 @@ pub fn describe(targets: &[String]) -> Vec<Device> {
                 "Iluminação".into(),
                 true,
                 Some(1),
+            ),
+            "Dark Core RGB Pro" => (
+                "corsair:dark-core-pro".into(), root, "Corsair", "mouse", "peripheral",
+                "rgb".into(), "Iluminação".into(), false, None,
             ),
             "Virtuoso RGB Wireless SE" => (
                 "corsair:virtuoso-se".into(),
@@ -183,7 +189,7 @@ pub fn describe(targets: &[String]) -> Vec<Device> {
                 true,
                 None,
             ),
-        };
+        }};
         let index = devices.iter().position(|d| d.id == id).unwrap_or_else(|| {
             devices.push(Device {
                 id: id.clone(),
@@ -211,6 +217,16 @@ pub fn describe(targets: &[String]) -> Vec<Device> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn new_native_models_have_distinct_ids_and_require_explicit_control() {
+        let targets: Vec<_> = crate::button_devices::KEYBOARDS.iter().map(|k| k.target.into()).chain(["Dark Core RGB Pro · USB".into()]).collect();
+        let devices = describe(&targets);
+        assert_eq!(devices.len(), targets.len());
+        for d in &devices {
+            assert_eq!(devices.iter().filter(|other| other.id == d.id).count(),1);
+            assert_eq!(d.outputs[0].enabled, d.id == "corsair:k95-platinum");
+        }
+    }
     #[test]
     fn empty_detection_has_no_inventory() {
         assert!(describe(&[]).is_empty())

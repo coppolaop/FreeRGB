@@ -15,6 +15,7 @@ pub struct Usb {
     pub headset_button_error: Option<String>,
     pub receiver: Vec<crate::slipstream::Receiver>,
     keyboard: Port,
+    keyboard_spec: Option<&'static crate::button_devices::Keyboard>,
     keyboard_input: crate::profile_buttons::Input,
     pub keyboard_colors: crate::keyboard_control::Colors,
     windows_locked: bool,
@@ -141,8 +142,12 @@ impl Usb {
             scan.inventory.push("Serviço HID indisponível".into());
             return;
         };
-        let mut keyboard_path = None;
-        let mut keyboard_info = None;
+        let keyboard_candidates: Vec<_> = api.device_list().filter(|d| {
+            crate::button_devices::control(d.vendor_id(), d.product_id(), d.interface_number(), d.usage_page(), d.usage()).is_some()
+        }).collect();
+        // Never pick an arbitrary device if several native keyboards are present.
+        let keyboard_info = (keyboard_candidates.len() == 1).then(|| keyboard_candidates[0]);
+        let keyboard_path = keyboard_info.map(|d| d.path().to_owned());
         let mut hydro_path = None;
         let mut found = BTreeSet::new();
         for d in api.device_list().filter(|d| d.vendor_id() == 0x1b1c) {
@@ -155,15 +160,6 @@ impl Usb {
                 continue;
             }
             match pid {
-                0x1b2d
-                    if d.path()
-                        .to_string_lossy()
-                        .to_ascii_lowercase()
-                        .contains("mi_01") =>
-                {
-                    keyboard_path = Some(d.path().to_owned());
-                    keyboard_info = Some(d);
-                }
                 0x0c17 => hydro_path = Some(d.path().to_owned()),
                 _ => {}
             }
@@ -174,6 +170,10 @@ impl Usb {
             self.keyboard_palette.clear();
         }
         self.keyboard.update_path(keyboard_path);
+        self.keyboard_spec = keyboard_info.and_then(|d| crate::button_devices::keyboard(d.vendor_id(), d.product_id()));
+        if keyboard_candidates.len() > 1 {
+            scan.inventory.push("Botões Corsair nativos desativados: mais de um teclado compatível; use associações HID individuais".into());
+        }
         if let Some(info) = keyboard_info {
             self.keyboard_input.discover(&api, info);
         } else {
@@ -187,7 +187,7 @@ impl Usb {
         self.receiver =
             crate::slipstream::Receiver::rediscover(&api, scan, std::mem::take(&mut self.receiver));
         if self.keyboard.path.is_some() {
-            scan.targets.push(KB.into())
+            scan.targets.push(self.keyboard_target().into())
         }
         if self.hydro.path.is_some() {
             scan.targets.extend([PUMP.into(), FANS.into()])
@@ -209,7 +209,7 @@ impl Usb {
             self.windows_locked = false;
             self.keyboard_palette.clear();
             self.keyboard_control_error = Some(error.clone());
-            failures.insert(KB.into(), error);
+            failures.insert(self.keyboard_target().into(), error);
         }
         if let Err(error) = self.cooler(frame) {
             self.hydro.handle = None;
@@ -236,7 +236,7 @@ impl Usb {
         {
             match action {
                 crate::profile_buttons::KeyboardAction::Profile => {
-                    events.push("corsair:k95-platinum")
+                    events.push(self.keyboard_source())
                 }
                 crate::profile_buttons::KeyboardAction::Brightness => self.brightness_presses += 1,
                 crate::profile_buttons::KeyboardAction::WindowsLock => {
@@ -253,13 +253,17 @@ impl Usb {
         std::mem::take(&mut self.brightness_presses)
     }
     pub fn keyboard_status(&self) -> serde_json::Value {
-        serde_json::json!({"active": self.keyboard.handle.is_some(), "locked": self.windows_locked, "error": self.keyboard_control_error})
+        serde_json::json!({"source":self.keyboard_source(), "active": self.keyboard.handle.is_some(), "locked": self.windows_locked, "error": self.keyboard_control_error})
     }
+    pub fn keyboard_source(&self) -> &'static str {
+        self.keyboard_spec.map_or("corsair:k95-platinum", |k| k.id)
+    }
+    fn keyboard_target(&self) -> &'static str { self.keyboard_spec.map_or(KB, |k| k.target) }
     pub fn set_windows_locked(&mut self, locked: bool) -> Result<(), String> {
         if self.keyboard.handle.is_none() {
             self.windows_locked = false;
             return if locked {
-                Err("Habilite o controle do K95 para bloquear a tecla Windows".into())
+                Err("Habilite o controle do teclado para bloquear a tecla Windows".into())
             } else {
                 Ok(())
             };
@@ -317,7 +321,9 @@ impl Usb {
             .collect()
     }
     pub fn profile_button_status(&self) -> Vec<serde_json::Value> {
-        let mut status = vec![self.keyboard_input.status(self.keyboard.handle.is_some())];
+        let mut keyboard = self.keyboard_input.status(self.keyboard.handle.is_some());
+        keyboard["source"] = serde_json::json!(self.keyboard_source());
+        let mut status = vec![keyboard];
         for receiver in &self.receiver {
             if let Some(item) = receiver.profile_button_status() {
                 status.push(item);
@@ -327,7 +333,7 @@ impl Usb {
     }
 
     fn keyboard(&mut self, frame: &Frame) -> Result<(), String> {
-        if let Some(colors) = frame.get(KB) {
+        if let Some(colors) = frame.get(self.keyboard_target()) {
             let initialize = self.keyboard.handle.is_none();
             let device = self.keyboard.connect()?;
             if initialize {

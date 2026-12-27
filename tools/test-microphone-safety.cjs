@@ -32,3 +32,13 @@ test('RGB observation remains read-only and physical actions require an opaque g
  assert.ok(press)
  assert.doesNotMatch(press[1],/pub\s/,'HID packets cannot manufacture a public intent')
 })
+
+test('multibrand bindings cannot route to microphone, audio or Windows-key suppression',()=>{
+ const source=fs.readFileSync('src/standard_buttons.rs','utf8')
+ const actions=source.match(/pub enum Action\s*\{([^}]+)\}/)
+ assert.ok(actions)
+ assert.deepEqual(actions[1].trim().split(/\s*,\s*/).filter(Boolean),['Profile','Brightness'])
+ assert.doesNotMatch(source,/\.SetMute\s*\(|set_audio_mute\s*\(|headset_button_action\s*\(|SetWindowsHookEx|SendInput\s*\(/)
+ assert.match(source,/dwFlags:\s*RIDEV_INPUTSINK\s*\|\s*RIDEV_DEVNOTIFY/)
+ assert.doesNotMatch(source,/dwFlags:[^\n]*RIDEV_NOLEGACY/)
+})

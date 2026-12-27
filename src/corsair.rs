@@ -1,4 +1,4 @@
-//! Volatile lighting, K95 input mode and H115i thermal commands. No flash writes.
+//! Volatile lighting and H115i thermal commands. No flash writes or key remapping.
 use crate::{sample, Frame, Scan};
 use hidapi::{HidApi, HidDevice};
 use std::collections::BTreeSet;
@@ -271,38 +271,43 @@ fn cooling_payload(fans: &[HydroFan; 2], pump: u8) -> Result<[u8; 61], String> {
     Ok(payload)
 }
 
-// K95 Platinum requires software mode, brightness and its key input table
-// before accepting full-color reports. Only volatile settings are changed.
+// NXP K95 software mode requires explicit input routing. Route all 152
+// hardware IDs to standard HID, including international/ABNT2 keys; these
+// IDs select the event source, not characters or Windows scan codes.
+// ckb-next: keymap.h (N_KEYS_HW), device.h (IN_HID), device_keyboard.c.
+const KEYBOARD_INPUT_KEYS: usize = 152;
+const KEYBOARD_INPUT_HID: u8 = 0x80;
 fn keyboard_init() -> Vec<[u8; 65]> {
-    let mut reports = Vec::new();
-    for payload in [&[7, 4, 2][..], &[7, 5, 2, 0, 3], &[7, 5, 8, 0, 1]] {
+    let mut mode = [0; 65];
+    mode[1..4].copy_from_slice(&[7, 4, 2]);
+    let mut reports = vec![mode];
+    for start in (0..KEYBOARD_INPUT_KEYS).step_by(30) {
+        let count = (KEYBOARD_INPUT_KEYS - start).min(30);
         let mut packet = [0; 65];
-        packet[1..1 + payload.len()].copy_from_slice(payload);
+        packet[1..4].copy_from_slice(&[7, 0x40, count as u8]);
+        for pair in 0..count {
+            packet[5 + pair * 2] = (start + pair) as u8;
+            packet[6 + pair * 2] = KEYBOARD_INPUT_HID;
+        }
         reports.push(packet);
     }
-    // ABNT follows the non-ISO table in the reference controller.
-    let skipped = [
-        0x31, 0x3f, 0x41, 0x42, 0x51, 0x53, 0x55, 0x6f, 0x7e, 0x7f, 0x80, 0x81,
-    ];
-    let mut id = 0u8;
-    for _ in 0..4 {
+    // Commit input routing / brightness before submitting any colors.
+    for payload in [&[7, 5, 2, 0, 3][..], &[7, 5, 8, 0, 1]] {
         let mut packet = [0; 65];
-        packet[1..4].copy_from_slice(&[7, 0x40, 30]);
-        for pair in 0..30 {
-            while skipped.contains(&id) {
-                id += 1
-            }
-            packet[5 + pair * 2] = id;
-            packet[6 + pair * 2] = 0xc0;
-            id += 1;
-        }
+        packet[1..1 + payload.len()].copy_from_slice(payload);
         reports.push(packet);
     }
     reports
 }
 fn keyboard_write(device: &HidDevice, packet: &[u8; 65]) -> Result<(), String> {
     write(device, packet)?;
-    std::thread::sleep(std::time::Duration::from_millis(3));
+    std::thread::sleep(std::time::Duration::from_millis(
+        if packet[1..4] == [7, 4, 2] || packet[1..6] == [7, 5, 2, 0, 3] {
+            30
+        } else {
+            3
+        },
+    ));
     Ok(())
 }
 fn restore_keyboard(port: &Port) {
@@ -427,18 +432,29 @@ mod tests {
         assert!(cooling_payload(&[HydroFan::Fixed(0.), balanced_hydro()], 1).is_err());
     }
     #[test]
-    fn keyboard_initializes_before_colors() {
-        let packets = keyboard_init();
-        assert_eq!(&packets[0][1..4], &[7, 4, 2]);
-        assert_eq!(&packets[1][1..6], &[7, 5, 2, 0, 3]);
-        assert_eq!(packets.len(), 7);
-        let ids: Vec<_> = packets[3..]
+    fn keyboard_lighting_preserves_native_input() {
+        let init = keyboard_init();
+        assert_eq!(&init[0][1..4], &[7, 4, 2]);
+        let commit = init
             .iter()
-            .flat_map(|p| (0..30).map(move |i| p[5 + 2 * i]))
-            .collect();
-        assert_eq!(ids.len(), 120);
-        assert!(ids.windows(2).all(|w| w[0] < w[1]));
-        assert!(!ids.contains(&0x31));
+            .position(|p| p[1..6] == [7, 5, 2, 0, 3])
+            .unwrap();
+        let mut ids = Vec::new();
+        for packet in &init[1..commit] {
+            assert_eq!(&packet[1..3], &[7, 0x40]);
+            let count = packet[3] as usize;
+            assert!((1..=30).contains(&count));
+            for pair in 0..count {
+                ids.push(packet[5 + pair * 2]);
+                assert_eq!(packet[6 + pair * 2], 0x80);
+            }
+            assert!(packet[5 + 2 * count..].iter().all(|b| *b == 0));
+        }
+        // Exact coverage, no ANSI omissions, duplicates or proprietary-only input.
+        assert_eq!(ids, (0..152).collect::<Vec<u8>>());
+        assert_eq!(init[commit - 1][3], 2);
+        assert_eq!(&init[commit + 1][1..6], &[7, 5, 8, 0, 1]);
+        assert_eq!(init.len(), commit + 2);
     }
     #[test]
     fn unavailable_ports_are_isolated() {

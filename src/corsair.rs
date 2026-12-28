@@ -93,26 +93,23 @@ impl Usb {
         report[2] = (self.sequence << 3) | feature;
         report[3..3 + payload.len()].copy_from_slice(payload);
         report[64] = crc(&report[2..64]);
-        write(device, &report)?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
-        while std::time::Instant::now() < deadline {
-            let mut reply = [0; 64];
-            let n = device
-                .read_timeout(&mut reply, 100)
-                .map_err(|e| e.to_string())?;
-            if n > 0 && std::env::args().any(|a| a == "--thermal-diagnostics") {
-                let _ = std::fs::write("hydro-reply.bin", &reply[..n]);
-                let _ = std::fs::write("hydro-request.bin", report);
-            }
-            // Platinum status reports can retain the previous sequence even
-            // for a fresh status query. Match the upstream protocol's length
-            // and checksum checks; subsequent telemetry verifies the effect.
-            if n == 64 && crc(&reply[1..]) == 0 {
-                return Ok(reply);
-            }
-        }
-        Err("H115i sem confirmação válida para esta transação".into())
+        crate::hid_exchange::confirmed(
+            || write(device, &report),
+            |wait| {
+                let mut reply = [0; 64];
+                let n = device.read_timeout(&mut reply, wait).map_err(|e| e.to_string())?;
+                if n > 0 && std::env::args().any(|a| a == "--thermal-diagnostics") {
+                    let _ = std::fs::write("hydro-reply.bin", &reply[..n]);
+                    let _ = std::fs::write("hydro-request.bin", report);
+                }
+                // Platinum firmware may retain the previous sequence. Keep
+                // validating the complete report and checksum on every attempt.
+                Ok((n == 64 && crc(&reply[1..]) == 0).then_some(reply))
+            },
+            "H115i sem confirmação válida após nova tentativa",
+        )
     }
+
     pub fn cooling_status(&mut self) -> Result<HydroStatus, String> {
         let data = self.hydro_exchange(0, &[0xff])?;
         let temperature = data[8] as f64 + data[7] as f64 / 255.;

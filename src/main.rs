@@ -13,6 +13,7 @@ mod profile_buttons;
 mod stream_deck;
 mod shortcut_input;
 mod slipstream;
+mod hid_exchange;
 mod smbus;
 mod thermal_board;
 mod thermal_gpu;

@@ -46,35 +46,23 @@ impl Transport<'_> {
         request[1] = ep;
         request[2..2 + command.len()].copy_from_slice(command);
         let size = if self.mouse_usb { 65 } else { 64 };
-        if self
-            .dev
-            .write(&request[..size])
-            .map_err(|e| e.to_string())?
-            != size
-        {
-            return Err("Envio incompleto".into());
-        }
-        let mut reply = [0; 64];
-        for _ in 0..4 {
-            let n = self
-                .dev
-                .read_timeout(&mut reply, 350)
-                .map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
-            }
-            if self.mouse_usb && n == 64 {
-                reply.copy_within(0..63, 1);
-                reply[0] = 1;
-            }
-            if n == 64 && reply[..3] == [1, ep - 8, command[0]] {
-                return Ok(reply);
-            }
-        }
-        Err(format!(
-            "Canal {ep} sem confirmação para {:02X}. Acorde o dispositivo e busque novamente.",
-            command[0]
-        ))
+        crate::hid_exchange::confirmed(
+            || {
+                let written = self.dev.write(&request[..size]).map_err(|e| e.to_string())?;
+                if written != size { return Err("Envio incompleto".into()); }
+                Ok(())
+            },
+            |wait| {
+                let mut reply = [0; 64];
+                let n = self.dev.read_timeout(&mut reply, wait).map_err(|e| e.to_string())?;
+                if self.mouse_usb && n == 64 {
+                    reply.copy_within(0..63, 1);
+                    reply[0] = 1;
+                }
+                Ok((n == 64 && reply[..3] == [1, ep - 8, command[0]]).then_some(reply))
+            },
+            &format!("Canal {ep} sem confirmação para {:02X} após nova tentativa. Dispositivo indisponível ou em suspensão.", command[0]),
+        )
     }
 
     fn identify(self, ep: u8) -> Result<u16, String> {

@@ -3,7 +3,7 @@ let devices=[]
 const pages=['Visão geral','Dispositivos','Perfis','Botões e atalhos','Configurações','Resfriamento']
 const paths=['M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z','M3 4h18v13H3z M12 17v4 M8 21h8','M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5','M2 5h20v14H2z M6 9h.1 M10 9h.1 M14 9h.1 M18 9h.1 M7 15h10','M4 7h8m4 0h4M4 17h4m4 0h8M16 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M12 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0','M9 6l6 6-6 6','M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0','M12 2v10M6 5a9 9 0 1 0 12 0','M6 6l12 12M6 18L18 6','M12 10c-8-9-12 2-3 3-5 10 7 13 7 3 10 3 10-9 1-9 M14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0']
 const icon=n=>`<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[n]}"/></svg>`
-const effects=['Onda arco-íris','Cor fixa','Respiração','Ciclo de cores','Piscar']
+const effects=['Onda arco-íris','Cor fixa','Respiração','Ciclo de cores','Piscar','Alternar duas cores']
 const profile=RGBModel.profile
 let state=RGBModel.load(localStorage.freeRGB)
 state.buttons??=[]
@@ -248,7 +248,8 @@ function editor(i,channel=-1){
   ${global?'':art(d.kind,i)+'<label>Canal<select aria-label="Canal"></select></label>'}
   ${out?'<div class="row" style="margin-bottom:18px"><span>Controlar este canal</span>'+toggle(out&&edit.enabled,"edit.enabled=this.checked;edit.enabledSource='user'",'Controlar este canal')+'</div>':''}
   Efeito<select aria-label="Efeito" onchange="setEffect(${i},${channel},+this.value-${global?0:1})">${options(global?effects:[inheritance,...effects],edit.e+(global?0:1))}</select>
-  ${[1,2,4].includes(edit.e)?'<div class="row">Cor<input type="color" value="'+edit.color+'" oninput="edit.color=this.value;save()"></div>':''}
+  ${[1,2,4,5].includes(edit.e)?'<div class="row"><label for="effectColor">'+(edit.e===5?'Primeira cor':'Cor')+'</label><input id="effectColor" type="color" value="'+edit.color+'" oninput="edit.color=this.value;save()"></div>':''}
+  ${edit.e===5?'<div class="row"><label for="effectColor2">Segunda cor</label><input id="effectColor2" type="color" value="'+edit.color2+'" oninput="edit.color2=this.value;save()"></div>':''}
   ${global?range(edit,'s','Velocidade'):range(edit,'b','Brilho relativo')}
   ${!global&&d.id==='corsair:virtuoso-se'?microphoneEditor():''}
   ${!global&&RGBModel.nativeKeyboards.includes(d.id)?keyboardEditor():''}
@@ -270,26 +271,47 @@ function microphoneEditor(){
  return `<div class="panel"><div class="row"><h3>Indicador do microfone</h3>${toggle(value.enabled,"setMicrophone('enabled',this.checked)",'Indicador do microfone')}</div><p>A luz acompanha o estado de mute informado pelo Windows, inclusive quando você usa o botão físico. O indicador apenas lê esse estado. As cores são salvas neste perfil e têm brilho próprio, mesmo com a iluminação global apagada. Desative esta opção para apagar o indicador.</p><div class="row"><label for="micMuted">Mutado</label><input id="micMuted" type="color" value="${value.muted}" oninput="setMicrophone('muted',this.value)"></div><div class="row"><label for="micUnmuted">Desmutado</label><input id="micUnmuted" type="color" value="${value.unmuted}" oninput="setMicrophone('unmuted',this.value)"></div><p id="microphoneStatus" role="status">Aguardando leitura do microfone…</p><p>Mantenha o controle do canal do headset habilitado.</p></div>`
 }
 function effect(i,t,out){
- if(i<0)return effectValue(p,p.on?p.b/100:0,t)
- if(!devices[i])return effectValue(p,0,t)
+ if(i<0)return effectValue(p,p.on?p.b/100:0,t,p.s)
+ if(!devices[i])return effectValue(p,0,t,p.s)
  const d=devices[i],parent=p.devices[d.id]
  const channel=out?p.channels[out.id]:p.channels[(d.outputs.find(v=>p.channels[v.id].enabled)||d.outputs[0]).id]
  const source=channel.e>=0?channel:parent.e>=0?parent:p
  const brightness=p.on&&parent.on&&channel.on?p.b/100*parent.b/100*channel.b/100:0
- return effectValue(source,brightness,t)
+ return effectValue(source,brightness,t,p.s)
 }
-function effectValue(source,b,t){
+function colorShiftDuration(speed){
+ return speed<=50?7-(speed-1)*3/49:4-(speed-50)*2.5/50
+}
+function effectValue(source,b,t,speed=50){
  const e=source.e
+ const now=t
+ t*=speed/30
  if(e===2)b*=.55+.45*Math.sin(t)
  if(e===4)b*=Math.sin(t)>0?1:0
  const c=[1,3,5].map(j=>parseInt(source.color.slice(j,j+2),16))
- return {e,b,c,h:t*35%360}
+ let h=t*35%360
+ if(e===3||e===5){
+  // Timed color transitions preserve their position when speed changes.
+  const states=effectValue.transitions||(effectValue.transitions=new WeakMap())
+  const key=e===3?'cycle':source.color+source.color2
+  let state=states.get(source)
+  if(!state||state.key!==key){state={key,last:now,phase:0,speed};states.set(source,state)}
+  state.phase=(state.phase+Math.max(0,now-state.last)/colorShiftDuration(state.speed))%(e===3?6:2)
+  state.last=now
+  state.speed=speed
+  if(e===3)h=(state.phase*60+180)%360
+  else{
+   const blend=state.phase<=1?state.phase:2-state.phase
+   for(let i=0;i<3;i++)c[i]+=(parseInt(source.color2.slice(1+i*2,3+i*2),16)-c[i])*blend
+  }
+ }
+ return {e,b,c,h}
 }
 function palette({e,b,c,h}){
  return Array.from({length:e===0?48:1},(_,i)=> (e===0||e===3?[0,4,2].map(n=>255*(1-Math.max(0,Math.min(1,Math.abs((n+(h+i*7.5)/60)%6-3)-1)))):c).map(x=>Math.round(x*b)))
 }
 async function tick(){
- const t=performance.now()/1000*p.s/30
+ const t=performance.now()/1000
  document.querySelectorAll('main .art, dialog[open] .art').forEach(el=>{
  const {e,b,c,h}=effect(+el.dataset.id,t)
  const col=e===3?palette({e,b:1,c,h})[0]:c
@@ -330,7 +352,9 @@ async function tick(){
   }finally{sending=false}
  }
  }
- setTimeout(tick,80)
+ const smooth=v=>v.e===3||v.e===5
+ const smoothColors=smooth(p)||Object.values(p.devices).some(smooth)||Object.values(p.channels).some(smooth)
+ setTimeout(tick,smoothColors?Math.max(0,16-(performance.now()/1000-t)*1000):80)
 }
 let registered=''
 async function syncShortcuts(){

@@ -7,6 +7,94 @@ vm.runInContext(fs.readFileSync('ui/model.js','utf8')+'\nthis.RGBModel=RGBModel'
 const model=context.RGBModel
 const device=(id,key=id)=>({id,name:id,outputs:[{id:id+'/rgb',key,name:'RGB',enabled:true,legacyIndex:0}]})
 
+test('two-color effects survive save and import at every scope; older profiles gain a second color',()=>{
+ const p=model.profile('Duas cores',5,'#ff0000')
+ model.ensure(p,[device('a')])
+ for(const value of [p,p.devices.a,p.channels['a/rgb']]){
+  value.e=5;value.color2='#0000ff'
+ }
+ const saved=JSON.stringify({version:2,profiles:[p]})
+ for(const restored of [model.load(saved).profiles[0],model.decode(saved)[0]]){
+  for(const value of [restored,restored.devices.a,restored.channels['a/rgb']]){
+   assert.equal(value.e,5)
+   assert.equal(value.color2,'#0000ff')
+  }
+ }
+ delete p.color2;delete p.devices.a.color2;delete p.channels['a/rgb'].color2
+ const old=model.load(JSON.stringify({version:2,profiles:[p]})).profiles[0]
+ for(const value of [old,old.devices.a,old.channels['a/rgb']])assert.equal(value.color2,'#00dcff')
+ for(const invalid of ['red',null,123,'#12345']){
+  p.color2=invalid
+  assert.throws(()=>model.decode(JSON.stringify({profiles:[p]})))
+ }
+})
+
+test('two-color output moves smoothly between endpoints, loops and applies brightness',()=>{
+ const app=fs.readFileSync('ui/app.js','utf8')
+ const functions=app.slice(app.indexOf('function colorShiftDuration('),app.indexOf('async function tick('))
+ const render=vm.runInNewContext(functions+'\n(source,b,t,speed=50)=>palette(effectValue(source,b,t,speed))[0]')
+ const source={e:5,color:'#ff0000',color2:'#0000ff'}
+ const frame=(t,b=1)=>Array.from(render(source,b,t))
+ assert.deepEqual(frame(0),[255,0,0])
+ assert.deepEqual(frame(.000001),[255,0,0])
+ assert.deepEqual(frame(1),[191,0,64])
+ assert.deepEqual(frame(2),[128,0,128])
+ assert.deepEqual(frame(4),[0,0,255])
+ assert.deepEqual(frame(4,.5),[0,0,128])
+ assert.deepEqual(frame(4,0),[0,0,0])
+ assert.deepEqual(frame(6),[128,0,128])
+ assert.deepEqual(frame(8),[255,0,0])
+ const atSpeed=(speed,frames,time=1)=>{
+  const value={...source}
+  render(value,1,0,speed)
+  for(let i=1;i<=frames;i++)render(value,1,time*i/frames,speed)
+  return Array.from(render(value,1,time,speed))
+ }
+ assert.deepEqual(atSpeed(1,1),[219,0,36])
+ assert.deepEqual(atSpeed(50,1),[191,0,64])
+ assert.deepEqual(atSpeed(100,1),[85,0,170])
+ for(const [speed,duration] of [[1,7],[50,4],[100,1.5]])assert.deepEqual(atSpeed(speed,1,duration),[0,0,255])
+ assert.deepEqual(atSpeed(50,12),atSpeed(50,1),'hardware latency does not change the selected speed')
+ const uneven={e:5,color:'#0064ff',color2:'#640000'}
+ render(uneven,1,0)
+ assert.deepEqual(Array.from(render(uneven,1,2)),[50,50,128],'unequal RGB distances share the same progress')
+ assert.deepEqual(Array.from(render(uneven,1,2,100)),[50,50,128],'changing speed preserves the current color')
+ assert.deepEqual(Array.from(render(uneven,1,2.75,100)),[100,0,0])
+ source.color2='#00ff00'
+ assert.deepEqual(frame(1001),[255,0,0],'editing colors restarts the transition')
+ assert.deepEqual(Array.from(render({...source,color2:source.color},1,Math.PI)),[255,0,0])
+})
+
+test('color cycle blends the spectrum, loops and preserves its position across speed changes',()=>{
+ const app=fs.readFileSync('ui/app.js','utf8')
+ const functions=app.slice(app.indexOf('function colorShiftDuration('),app.indexOf('async function tick('))
+ const render=vm.runInNewContext(functions+'\n(source,b,t,speed=50)=>palette(effectValue(source,b,t,speed))[0]')
+ const source={e:3,color:'#795aff'}
+ const frame=(t,b=1,speed=50)=>Array.from(render(source,b,t,speed))
+ assert.deepEqual(frame(0),[255,0,0])
+ assert.deepEqual(frame(2),[255,128,0])
+ assert.deepEqual(frame(4),[255,255,0])
+ assert.deepEqual(frame(8),[0,255,0])
+ assert.deepEqual(frame(12),[0,255,255])
+ assert.deepEqual(frame(16),[0,0,255])
+ assert.deepEqual(frame(20),[255,0,255])
+ assert.deepEqual(frame(24),[255,0,0])
+ assert.deepEqual(frame(24,.5),[128,0,0])
+ assert.deepEqual(frame(24,0),[0,0,0])
+ assert.deepEqual(frame(24,1,100),[255,0,0])
+ assert.deepEqual(frame(25.5,1,100),[255,255,0])
+ for(const [speed,duration] of [[1,7],[50,4],[100,1.5]]){
+  const value={...source}
+  render(value,1,0,speed)
+  assert.deepEqual(Array.from(render(value,1,duration,speed)),[255,255,0])
+  assert.deepEqual(Array.from(render(value,1,duration*6,speed)),[255,0,0])
+ }
+ const value={...source}
+ render(value,1,0)
+ for(let i=1;i<=100;i++)render(value,1,i*.04)
+ assert.deepEqual(Array.from(render(value,1,4)),[255,255,0],'frame count does not change the cycle timing')
+})
+
 test('documented Corsair keyboard variants preserve separate configurable lock colors',()=>{
  const registry=fs.readFileSync('src/button_devices.rs','utf8')
  assert.deepEqual(Array.from(model.nativeKeyboards).sort(),[...registry.matchAll(/id: "([^"]+)"/g)].map(m=>m[1]).sort())

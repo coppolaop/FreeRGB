@@ -1,7 +1,7 @@
 // Profile compatibility data is independent of the currently detected inventory.
 const RGBModel=(()=>{
- const settings=(e=-1,color='#795aff',b=100)=>({on:true,e,color,b})
- const profile=(name,e=0,color='#795aff')=>({name,on:true,e,color,b:85,s:50,devices:{},channels:{}})
+ const settings=(e=-1,color='#795aff',b=100)=>({on:true,e,color,color2:'#00dcff',b})
+ const profile=(name,e=0,color='#795aff')=>({name,on:true,e,color,color2:'#00dcff',b:85,s:50,devices:{},channels:{}})
  const own=(object,key)=>Object.prototype.hasOwnProperty.call(object,key)
  const microphone=()=>({enabled:true,muted:'#ff0000',unmuted:'#00ff00'})
  const windowsLock=()=>({locked:'#ff0000',unlocked:'#00ff00'})
@@ -53,8 +53,8 @@ const RGBModel=(()=>{
    if(fresh&&p.legacyItems&&d.outputs.length){
     const values=d.outputs.map(out=>p.channels[out.id])
     const common=values[0]
-    if(values.every(v=>v.e===common.e&&v.color===common.color&&v.b===common.b)){
-     Object.assign(p.devices[d.id],{e:common.e,color:common.color,b:common.b})
+    if(values.every(v=>v.e===common.e&&v.color===common.color&&v.color2===common.color2&&v.b===common.b)){
+     Object.assign(p.devices[d.id],{e:common.e,color:common.color,color2:common.color2,b:common.b})
      for(const v of values){v.e=-1;v.b=100}
     }
    }
@@ -62,8 +62,10 @@ const RGBModel=(()=>{
  }
  const validInt=(n,min,max)=>Number.isInteger(n)&&n>=min&&n<=max
  function cleanSettings(value,min=-1){
-  if(!value||typeof value.on!=='boolean'||!validInt(value.e,min,4)||typeof value.color!=='string'||!/^#[a-f0-9]{6}$/i.test(value.color)||!validInt(value.b,0,100))throw Error('Ajuste inválido')
-  return {on:value.on,e:value.e,color:value.color,b:value.b}
+  if(!value||typeof value.on!=='boolean'||!validInt(value.e,min,5)||typeof value.color!=='string'||!/^#[a-f0-9]{6}$/i.test(value.color)||!validInt(value.b,0,100))throw Error('Ajuste inválido')
+  const color2=value.color2===undefined?'#00dcff':value.color2
+  if(typeof color2!=='string'||!/^#[a-f0-9]{6}$/i.test(color2))throw Error('Segunda cor inválida')
+  return {on:value.on,e:value.e,color:value.color,color2,b:value.b}
  }
  function record(value,channel){
   if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length>2048)throw Error('Registro inválido')

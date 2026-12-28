@@ -1,8 +1,12 @@
 //! MSI Gaming X Trio 4070 (5136) only. All transactions are on the graphics
 //! card's private LED controller. No DDC, flash or global SMBus scanning.
 use crate::{Failures, Frame, Scan};
-use std::sync::OnceLock;
+use std::{
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 const NAME: &str = "MSI RTX 4070 Gaming X Trio · NVAPI";
+const WRITE_PAUSE: Duration = Duration::from_millis(20);
 type Handle = usize;
 type Query = unsafe extern "C" fn(u32) -> *const ();
 type Io = unsafe extern "C" fn(Handle, *mut Bus, *mut u32) -> i32;
@@ -69,7 +73,8 @@ fn load() -> Option<Api> {
 pub struct Gpu {
     api: &'static Api,
     handle: Handle,
-    last: Option<[u8; 3]>,
+    color: ColorState,
+    ready_at: Option<Instant>,
 }
 impl Gpu {
     fn find() -> Option<Self> {
@@ -99,14 +104,16 @@ impl Gpu {
                     return Some(Self {
                         api,
                         handle,
-                        last: None,
+                        color: ColorState::default(),
+                        ready_at: None,
                     });
                 }
             }
         }
         None
     }
-    fn write(&self, mut reg: u8, mut byte: u8) -> Result<(), String> {
+    fn write(&mut self, mut reg: u8, mut byte: u8) -> Result<(), String> {
+        self.wait_ready();
         let mut info = Bus {
             version: (3 << 16) | std::mem::size_of::<Bus>() as u32,
             mask: 0,
@@ -124,11 +131,16 @@ impl Gpu {
         let io = self.api.write;
         let mut aux = [0u32; 4];
         let status = unsafe { io(self.handle, &mut info, aux.as_mut_ptr()) };
+        self.ready_at = Some(Instant::now() + WRITE_PAUSE);
         if status != 0 {
             return Err(format!("NVAPI {status} · registro {reg:02X}"));
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
         Ok(())
+    }
+    pub fn wait_ready(&mut self) {
+        if let Some(deadline) = self.ready_at.take() {
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        }
     }
     pub fn discover(scan: &mut Scan) -> Option<Self> {
         let gpu = Self::find()?;
@@ -138,42 +150,78 @@ impl Gpu {
         scan.targets.push(NAME.into());
         Some(gpu)
     }
-    fn color(&mut self, c: [u8; 3]) -> Result<(), String> {
-        if self.last == Some(c) {
-            return Ok(());
-        }
-        program_color(c, |reg, value| self.write(reg, value))?;
-        self.last = Some(c);
-        Ok(())
-    }
-    pub fn apply(&mut self, frame: &Frame, failures: &mut Failures) {
+    pub fn prepare(&mut self, frame: &Frame, failures: &mut Failures) {
+        let mut color = std::mem::take(&mut self.color);
         if let Some(colors) = frame.get(NAME) {
-            if let Err(error) = self.color(colors[0]) {
-                self.last = None;
+            if let Err(error) = color.prepare(colors[0], |reg, value| self.write(reg, value)) {
                 failures.insert(NAME.into(), error);
             }
         } else {
-            self.last = None
+            color = ColorState::default();
         }
+        self.color = color;
+    }
+    pub fn commit(&mut self, failures: &mut Failures) {
+        let mut color = std::mem::take(&mut self.color);
+        if let Err(error) = color.commit(|reg, value| self.write(reg, value)) {
+            failures.insert(NAME.into(), error);
+        }
+        self.color = color;
+    }
+}
+#[derive(Default)]
+struct ColorState {
+    last: Option<[u8; 3]>,
+    pending: Option<[u8; 3]>,
+}
+impl ColorState {
+    fn prepare(
+        &mut self,
+        color: [u8; 3],
+        write: impl FnMut(u8, u8) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.pending = None;
+        if self.last == Some(color) {
+            return Ok(());
+        }
+        if let Err(error) = program_color(color, self.last, write) {
+            self.last = None;
+            return Err(error);
+        }
+        self.pending = Some(color);
+        Ok(())
+    }
+    fn commit(
+        &mut self,
+        mut write: impl FnMut(u8, u8) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if let Some(color) = self.pending.take() {
+            // This is the only activation write. Never cache an uncommitted color.
+            self.last = None;
+            write(0x22, 0x13)?;
+            self.last = Some(color);
+        }
+        Ok(())
     }
 }
 // ITE9 does not support color readback. PCI matching identifies the device.
 // Only volatile lighting registers are written. Register 3F (save) is excluded.
 fn program_color(
-    mut_color: [u8; 3],
+    color: [u8; 3],
+    previous: Option<[u8; 3]>,
     mut write: impl FnMut(u8, u8) -> Result<(), String>,
 ) -> Result<(), String> {
-    let [r, g, b] = mut_color;
-    for (reg, value) in [
-        (0x2e, 0),
-        (0x22, 0x1c),
-        (0x30, r),
-        (0x31, g),
-        (0x32, b),
-        (0x36, 100),
-        (0x22, 0x13),
-    ] {
-        write(reg, value)?;
+    if previous.is_none() {
+        write(0x2e, 0)?;
+    }
+    write(0x22, 0x1c)?;
+    for (i, value) in color.into_iter().enumerate() {
+        if previous.is_none_or(|last| last[i] != value) {
+            write(0x30 + i as u8, value)?;
+        }
+    }
+    if previous.is_none() {
+        write(0x36, 100)?;
     }
     Ok(())
 }
@@ -181,13 +229,50 @@ fn program_color(
 mod tests {
     use super::*;
     #[test]
+    fn transport_retains_twenty_ms_between_writes_and_after_commit() {
+        static CALLS: std::sync::Mutex<Vec<Instant>> = std::sync::Mutex::new(Vec::new());
+        unsafe extern "C" fn query(_: u32) -> *const () {
+            std::ptr::null()
+        }
+        unsafe extern "C" fn write(_: Handle, _: *mut Bus, _: *mut u32) -> i32 {
+            CALLS.lock().unwrap().push(Instant::now());
+            0
+        }
+        static MOCK: Api = Api { query, write };
+        let mut gpu = Gpu {
+            api: &MOCK,
+            handle: 0,
+            color: ColorState::default(),
+            ready_at: None,
+        };
+        gpu.write(0x30, 42).unwrap();
+        gpu.write(0x22, 0x13).unwrap();
+        // Unrelated work may run here; the next GPU transaction still waits.
+        gpu.wait_ready();
+        let calls = CALLS.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].duration_since(calls[0]) >= WRITE_PAUSE);
+        assert!(calls[1].elapsed() >= WRITE_PAUSE);
+    }
+    #[test]
     fn direct_mode_sets_color_and_brightness_without_flash() {
         let mut writes = Vec::new();
-        program_color([23, 45, 67], |r, v| {
-            writes.push((r, v));
-            Ok(())
-        })
-        .unwrap();
+        let mut state = ColorState::default();
+        state
+            .prepare([23, 45, 67], |r, v| {
+                writes.push((r, v));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(state.last, None);
+        assert!(!writes.contains(&(0x22, 0x13)));
+        state
+            .commit(|r, v| {
+                writes.push((r, v));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(state.last, Some([23, 45, 67]));
         assert_eq!(
             writes,
             vec![
@@ -205,7 +290,7 @@ mod tests {
     #[test]
     fn stop_after_transport_error() {
         let mut count = 0;
-        let result = program_color([0, 0, 0], |_, _| {
+        let result = program_color([0, 0, 0], None, |_, _| {
             count += 1;
             if count == 3 {
                 Err("NVAPI indisponível".into())
@@ -215,6 +300,103 @@ mod tests {
         });
         assert!(result.is_err());
         assert_eq!(count, 3);
+    }
+    #[test]
+    fn confirmed_registers_are_reused_and_identical_frames_do_not_write() {
+        let mut state = ColorState::default();
+        state.prepare([10, 20, 30], |_, _| Ok(())).unwrap();
+        state.commit(|_, _| Ok(())).unwrap();
+        let mut writes = Vec::new();
+        state
+            .prepare([11, 20, 30], |r, v| {
+                writes.push((r, v));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(writes, vec![(0x22, 0x1c), (0x30, 11)]);
+        state
+            .commit(|r, v| {
+                writes.push((r, v));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(writes.len(), 3); // 60 ms of GPU pacing instead of 140 ms.
+        state
+            .prepare([11, 20, 30], |_, _| panic!("unchanged color"))
+            .unwrap();
+        state.commit(|_, _| panic!("unchanged color")).unwrap();
+    }
+    #[test]
+    fn any_failed_write_forces_full_initialization_on_retry() {
+        for fail_at in 1..=7 {
+            let mut state = ColorState::default();
+            let mut count = 0;
+            let mut write = |_, _| {
+                count += 1;
+                if count == fail_at {
+                    Err("transport".into())
+                } else {
+                    Ok(())
+                }
+            };
+            let result = state
+                .prepare([1, 2, 3], &mut write)
+                .and_then(|()| state.commit(&mut write));
+            assert!(result.is_err());
+            assert_eq!(count, fail_at);
+            assert_eq!(state.last, None);
+            assert_eq!(state.pending, None);
+            let mut retry = Vec::new();
+            state
+                .prepare([1, 2, 3], |r, v| {
+                    retry.push((r, v));
+                    Ok(())
+                })
+                .unwrap();
+            state
+                .commit(|r, v| {
+                    retry.push((r, v));
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(
+                retry,
+                vec![
+                    (0x2e, 0),
+                    (0x22, 0x1c),
+                    (0x30, 1),
+                    (0x31, 2),
+                    (0x32, 3),
+                    (0x36, 100),
+                    (0x22, 0x13)
+                ]
+            );
+        }
+    }
+    #[test]
+    fn failed_delta_update_invalidates_previously_confirmed_registers() {
+        let mut state = ColorState::default();
+        state.prepare([10, 20, 30], |_, _| Ok(())).unwrap();
+        state.commit(|_, _| Ok(())).unwrap();
+        assert!(state
+            .prepare([11, 20, 30], |r, _| if r == 0x30 {
+                Err("transport".into())
+            } else {
+                Ok(())
+            })
+            .is_err());
+        assert_eq!(state.last, None);
+        state
+            .commit(|_, _| panic!("must not activate a partial color"))
+            .unwrap();
+        let mut writes = Vec::new();
+        state
+            .prepare([11, 20, 30], |r, v| {
+                writes.push((r, v));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(writes.len(), 6);
     }
     #[test]
     fn nvapi_layout() {

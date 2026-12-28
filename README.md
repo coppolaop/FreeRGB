@@ -10,7 +10,8 @@ Aplicativo desktop para **Windows x64**, desenvolvido em **Rust e Tauri 2**, com
 
 ### Personalizar a iluminação
 
-- Escolher entre **onda arco-íris, cor fixa, respiração, ciclo de cores e piscar**.
+- Escolher entre **onda arco-íris, cor fixa, respiração, ciclo de cores, piscar e alternar duas cores**.
+- Selecionar duas cores para uma transição suave e contínua entre ambas.
 - Ajustar o brilho global e individual, além da velocidade dos efeitos.
 - Fazer dispositivos e canais seguirem o efeito global ou receberem efeitos próprios.
 - Ligar e desligar a iluminação e escolher quais canais o aplicativo controla.

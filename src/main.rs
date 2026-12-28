@@ -166,12 +166,15 @@ async fn frame(
     controllers.usb.microphone.config = microphone.unwrap_or_default();
     controllers.usb.keyboard_colors = keyboard.unwrap_or_default();
     let mut failures = Failures::new();
+    // Stage the slow GPU writes before any device displays this frame.
+    if let Some(gpu) = &mut controllers.gpu {
+        gpu.prepare(&frame, &mut failures);
+        gpu.commit(&mut failures);
+    }
+    // Other transports can run during the GPU's final settling interval.
     controllers.usb.apply(&frame, &mut failures);
     if let Some(internal) = &mut controllers.internal {
         internal.apply(&frame, &mut failures)
-    }
-    if let Some(gpu) = &mut controllers.gpu {
-        gpu.apply(&frame, &mut failures)
     }
     for (name, lamp) in &controllers.lamps {
         if let Some(colors) = frame.get(name) {
@@ -179,6 +182,9 @@ async fn frame(
                 failures.insert(name.clone(), error);
             }
         }
+    }
+    if let Some(gpu) = &mut controllers.gpu {
+        gpu.wait_ready();
     }
     Ok(failures)
 }

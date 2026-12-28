@@ -10,6 +10,7 @@ mod microphone;
 mod msi;
 mod pawn;
 mod profile_buttons;
+mod stream_deck;
 mod shortcut_input;
 mod slipstream;
 mod smbus;
@@ -456,6 +457,13 @@ fn startup_set(enabled: bool) -> Result<(), String> {
 
 fn main() {
     let arguments: Vec<_> = std::env::args().collect();
+    if arguments.iter().any(|a| a == "--stream-deck-simulate") {
+        match stream_deck::start(true) {
+            Ok(_bridge) => loop { std::thread::sleep(Duration::from_secs(1)); },
+            Err(error) => { let _ = std::fs::write("stream-deck-error.log", error); }
+        }
+        return;
+    }
     if arguments.iter().any(|a| a == "--standard-buttons-diagnostics") {
         let result = standard_buttons::diagnostics();
         let _ = std::fs::write("target/standard-buttons-diagnostics.json", serde_json::to_vec_pretty(&result).unwrap());
@@ -548,6 +556,12 @@ fn main() {
     if !arguments.iter().any(|a| a == "--autoteste") && !single_instance() {
         return;
     }
+    let _stream_deck = if arguments.iter().any(|a| a == "--stream-deck") {
+        match stream_deck::start(false) {
+            Ok(bridge) => Some(bridge),
+            Err(error) => { let _ = std::fs::write("stream-deck-error.log", error); None }
+        }
+    } else { None };
     let keys = Keys::default();
     tauri::Builder::default()
         .on_page_load(|webview, payload| {

@@ -105,6 +105,7 @@ pub struct Input {
     device: Option<HidDevice>,
     edge: Edge,
     keyboard_edges: KeyboardEdges,
+    macro_mask: u8,
     retry: Option<Instant>,
     events: u64,
     reports: u64,
@@ -123,6 +124,7 @@ impl Input {
             device: None,
             edge: Edge::default(),
             keyboard_edges: KeyboardEdges::default(),
+            macro_mask: 0,
             retry: None,
             events: 0,
             reports: 0,
@@ -167,6 +169,7 @@ impl Input {
         self.device = None;
         self.edge = Edge::default();
         self.keyboard_edges = KeyboardEdges::default();
+        self.macro_mask = 0;
         self.retry = None;
         self.error = None;
     }
@@ -194,18 +197,22 @@ impl Input {
         self.events += events as u64;
         events
     }
-    pub fn poll_keyboard(&mut self, active: bool) -> Vec<KeyboardAction> {
+    pub fn poll_keyboard(&mut self, active: bool, gkeys: bool) -> Vec<KeyboardAction> {
         if !matches!(self.kind, Kind::Keyboard) {
             return vec![];
         }
         let mut edges = std::mem::take(&mut self.keyboard_edges);
         let mut actions = Vec::new();
         let mut reports = 0;
+        let mut macro_masks = Vec::new();
         let ok = self.read_reports(active, |report, fresh| {
             if report.len() == 64 && report[0] == 3 {
                 reports += 1;
             }
             actions.extend(edges.update(report, fresh));
+            if gkeys && !fresh {
+                if let Some(mask) = crate::stream_deck::mask(report) { macro_masks.push(mask); }
+            }
         });
         if ok {
             self.keyboard_edges = edges;
@@ -214,6 +221,12 @@ impl Input {
         }
         self.reports += reports;
         self.events += actions.len() as u64;
+        if gkeys {
+            if ok {
+                for mask in macro_masks { self.macro_mask = mask; crate::stream_deck::publish(true, mask); }
+                crate::stream_deck::publish(true, self.macro_mask);
+            } else { self.macro_mask = 0; crate::stream_deck::publish(false, 0); }
+        }
         actions
     }
     pub fn read_reports(&mut self, active: bool, mut receive: impl FnMut(&[u8], bool)) -> bool {

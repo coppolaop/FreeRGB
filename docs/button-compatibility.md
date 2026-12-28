@@ -28,7 +28,7 @@ Em **Botões e atalhos → Botões HID de outras marcas e modelos**, associe:
 - Teclas extras F13 a F24, inclusive teclas de macro que sejam expostas como essas teclas por firmware ou driver.
 - Ações disponíveis: próximo perfil e brilho global +10%, voltando a zero após 100%.
 
-Não há lista de marcas para esse caminho: dispositivos gamer Corsair, Logitech, Razer, SteelSeries, HyperX e de outras marcas são elegíveis **se enviarem esses eventos padronizados com identidade HID física**. Isso não implica suporte aos protocolos RGB, DPI, G-keys, perfil embarcado, mute ou LEDs proprietários de todos esses fabricantes. Headsets de outras famílias continuam com seu mute nativo; o FreeRGB não infere um comando de áudio a partir de pacotes desconhecidos.
+Não há lista de marcas para esse caminho: dispositivos gamer Corsair, Logitech, Razer, SteelSeries, HyperX e de outras marcas são elegíveis **se enviarem esses eventos padronizados com identidade HID física**. Isso não implica suporte aos protocolos RGB, DPI, perfil embarcado, mute ou LEDs proprietários de todos esses fabricantes. Headsets de outras famílias continuam com seu mute nativo; o FreeRGB não infere um comando de áudio a partir de pacotes desconhecidos.
 
 As associações são locais ao computador, salvas junto aos atalhos, independentes do perfil e desativadas por padrão. Não são importadas de um arquivo de perfis. Cada associação usa o caminho completo da coleção física e sua classe, não o nome comercial nem um estado global de tecla. O painel mostra o último botão elegível detectado para identificar dispositivos com nomes iguais. Não registra caracteres digitados, movimento, roda, cliques principais, áudio ou relatórios brutos.
 

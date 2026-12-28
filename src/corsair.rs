@@ -230,9 +230,11 @@ impl Usb {
 
     pub fn poll_profile_buttons(&mut self) -> Vec<&'static str> {
         let mut events = Vec::new();
+        let gkeys = crate::stream_deck::enabled() && self.keyboard_source() == "corsair:k95-platinum";
+        if crate::stream_deck::enabled() && !gkeys { crate::stream_deck::publish(false, 0); }
         for action in self
             .keyboard_input
-            .poll_keyboard(self.keyboard.handle.is_some())
+            .poll_keyboard(self.keyboard.handle.is_some(), gkeys)
         {
             match action {
                 crate::profile_buttons::KeyboardAction::Profile => {
@@ -335,9 +337,10 @@ impl Usb {
     fn keyboard(&mut self, frame: &Frame) -> Result<(), String> {
         if let Some(colors) = frame.get(self.keyboard_target()) {
             let initialize = self.keyboard.handle.is_none();
+            let gkeys = crate::stream_deck::enabled() && self.keyboard_source() == "corsair:k95-platinum";
             let device = self.keyboard.connect()?;
             if initialize {
-                for report in keyboard_init(self.windows_locked) {
+                for report in keyboard_init(self.windows_locked, gkeys) {
                     keyboard_write(device, &report)?;
                 }
             }
@@ -445,7 +448,7 @@ fn cooling_payload(fans: &[HydroFan; 2], pump: u8) -> Result<[u8; 61], String> {
 // IDs select the event source, not characters or Windows scan codes.
 // ckb-next: keymap.h (N_KEYS_HW), device.h (IN_HID), device_keyboard.c.
 const KEYBOARD_INPUT_KEYS: usize = 152;
-fn keyboard_init(locked: bool) -> Vec<[u8; 65]> {
+fn keyboard_init(locked: bool, gkeys: bool) -> Vec<[u8; 65]> {
     let mut mode = [0; 65];
     mode[1..4].copy_from_slice(&[7, 4, 2]);
     let mut reports = vec![mode];
@@ -457,7 +460,9 @@ fn keyboard_init(locked: bool) -> Vec<[u8; 65]> {
             packet[5 + pair * 2] = (start + pair) as u8;
             // Only the three dedicated controls also emit Corsair reports.
             // Windows lock suppresses only the two Windows keys, not AltGr.
-            packet[6 + pair * 2] = crate::keyboard_control::input_mode(start + pair, locked);
+            packet[6 + pair * 2] = if gkeys && crate::stream_deck::GKEYS.contains(&(start + pair)) {
+                0x40 // Only the six macro keys use proprietary notifications exclusively.
+            } else { crate::keyboard_control::input_mode(start + pair, locked) };
         }
         reports.push(packet);
     }
@@ -638,7 +643,7 @@ mod tests {
     }
     #[test]
     fn keyboard_lighting_preserves_native_input() {
-        let init = keyboard_init(false);
+        let init = keyboard_init(false, false);
         assert_eq!(&init[0][1..4], &[7, 4, 2]);
         let commit = init
             .iter()
@@ -670,6 +675,24 @@ mod tests {
     }
     fn start_key_is_control(id: u8) -> bool {
         crate::profile_buttons::k95_control_key(id as usize)
+    }
+    #[test]
+    fn stream_deck_routing_changes_only_six_macro_keys() {
+        let normal = keyboard_init(false, false);
+        let bridge = keyboard_init(false, true);
+        let mut changes = Vec::new();
+        for (before, after) in normal.iter().zip(&bridge) {
+            if before[1..3] == [7, 0x40] {
+                for pair in 0..before[3] as usize {
+                    let at = 6 + pair * 2;
+                    if before[at] != after[at] {
+                        changes.push(before[at - 1] as usize);
+                        assert_eq!(after[at], 0x40);
+                    }
+                }
+            } else { assert_eq!(before, after); }
+        }
+        assert_eq!(changes, crate::stream_deck::GKEYS);
     }
     #[test]
     fn teardown_restores_both_windows_keys_before_returning_to_hardware_mode() {

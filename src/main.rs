@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod cooling;
+mod updater;
 mod button_devices;
 mod standard_buttons;
 mod corsair;
@@ -36,6 +37,46 @@ use windows::{
 type Frame = HashMap<String, Vec<[u8; 3]>>;
 type Failures = HashMap<String, String>;
 type Keys = Arc<Mutex<[u8; 4]>>;
+
+#[tauri::command]
+async fn update_check(app: tauri::AppHandle) -> Result<Option<updater::Update>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if cfg!(debug_assertions) && std::env::args().any(|a| a == "--autoteste") { return Ok(None); }
+        let state = app.state::<updater::State>();
+        if state.busy.load(std::sync::atomic::Ordering::Acquire) { return Ok(state.available.lock().unwrap().clone()); }
+        let update = updater::check()?;
+        *state.available.lock().unwrap() = update.clone();
+        Ok(update)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if cfg!(debug_assertions) && std::env::args().any(|a| a == "--autoteste") { return Err("Atualização bloqueada no autoteste".into()); }
+        let state = app.state::<updater::State>();
+        if state.busy.swap(true, std::sync::atomic::Ordering::AcqRel) { return Err("Atualização já em andamento".into()); }
+        let _busy = updater::Busy(&state.busy);
+        let update = state.available.lock().unwrap().clone().ok_or("Nenhuma atualização disponível")?;
+        let stage = updater::stage(&update)?;
+        // Keep thermal/controller locks until exit so workers cannot restart hardware control.
+        let controllers_state = app.state::<Mutex<Controllers>>();
+        let engine_state = app.state::<Mutex<cooling::Cooling>>();
+        let mut controllers = controllers_state.lock().unwrap();
+        let mut engine = engine_state.lock().unwrap();
+        if let Err(error) = engine.shutdown(&mut controllers.usb) {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(format!("Atualização cancelada: não foi possível restaurar as ventoinhas: {error}"));
+        }
+        if let Err(error) = updater::launch(&stage) {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(format!("{error} O controle térmico foi encerrado; reative-o no painel de resfriamento."));
+        }
+        controllers.usb.release();
+        app.exit(0);
+        Ok(())
+    }).await.map_err(|e| e.to_string())?
+}
 #[derive(Default, serde::Serialize)]
 struct Scan {
     targets: Vec<String>,
@@ -595,6 +636,7 @@ fn main() {
             }
         })
         .manage(Mutex::new(Controllers::default()))
+        .manage(updater::State::default())
         .manage(keys.clone())
         .manage(standard_buttons::Shared::default())
         .manage(Mutex::new(cooling::Cooling::new()))
@@ -693,6 +735,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            update_check,
+            update_install,
             scan,
             devices_changed,
             frame,

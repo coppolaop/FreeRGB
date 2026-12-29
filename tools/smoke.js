@@ -5,6 +5,17 @@
   discovery.stop()
   await discovery.pending
   const check=(value,message)=>{if(!value)throw Error(message)}
+  check(await invoke('update_check')===null,'autoteste não consulta releases externas')
+  let updateBlocked=false
+  try{await invoke('update_install')}catch{updateBlocked=true}
+  check(updateBlocked,'autoteste bloqueia instalação de atualização')
+  updater.available=null;drawUpdate()
+  check(!document.querySelector('#updateAction'),'sem botão quando não há atualização')
+  updater.available={version:'9.0.0'};drawUpdate()
+  check(document.querySelector('#updateAction')?.textContent==='Atualizar para v9.0.0','botão identifica a nova versão')
+  updater.installing=true;drawUpdate()
+  check(document.querySelector('#updateAction')?.disabled,'instalação bloqueia cliques repetidos')
+  updater.installing=false;updater.available=null;drawUpdate()
   const detected=structuredClone(devices)
   check(document.querySelectorAll('.card').length===detected.length,'inventário corresponde à detecção')
   check(!document.querySelector('[onclick="scan(this)"]'),'sem busca manual')

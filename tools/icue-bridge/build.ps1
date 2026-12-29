@@ -1,5 +1,17 @@
-param([string]$StreamDeckDirectory='D:\Program Files\Elgato\StreamDeck')
+param([string]$StreamDeckDirectory)
 $ErrorActionPreference='Stop'
+if (!$StreamDeckDirectory) {
+    $candidates = @(
+        (Get-Process StreamDeck -ErrorAction SilentlyContinue | ForEach-Object { if ($_.Path) { Split-Path $_.Path -Parent } })
+        (Join-Path $env:ProgramFiles 'Elgato\StreamDeck')
+        (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'Stream Deck' } | ForEach-Object { $_.InstallLocation })
+    )
+    $StreamDeckDirectory = $candidates | Where-Object {
+        $_ -and (Test-Path -LiteralPath (Join-Path $_ 'StreamDeck.exe')) -and
+        !(Test-Path -LiteralPath (Join-Path $_ 'iCUESDK.original.dll'))
+    } | Select-Object -First 1
+    if (!$StreamDeckDirectory) { throw 'Instalação original não localizada. Informe -StreamDeckDirectory com a pasta do Stream Deck original.' }
+}
 $root=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $rustc=Join-Path $root '.deps\rustup\toolchains\stable-x86_64-pc-windows-msvc\bin\rustc.exe'
 if(!(Test-Path -LiteralPath $rustc)){$rustc=(Get-Command rustc -ErrorAction Stop).Source}

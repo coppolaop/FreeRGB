@@ -53,6 +53,8 @@ As funções dependem do protocolo e dos eventos enviados pelo dispositivo. O re
 
 ## Primeiros passos
 
+Baixe o ZIP da versão desejada em [Releases do GitHub](https://github.com/coppolaop/FreeRGB/releases), extraia todo o conteúdo em uma pasta com permissão de escrita e abra `FreeRGB.exe`. Mantenha `PawnIOLib.dll` ao lado do executável. Cada release inclui um arquivo `.sha256` para conferir a integridade do ZIP com `Get-FileHash`.
+
 1. Abra `FreeRGB.exe`. No repositório, use `FreeRGB.cmd` ou `target\release\FreeRGB.exe` após compilar.
 2. Autorize a solicitação de administrador para permitir o acesso aos controladores que exigem esse privilégio.
 3. Aguarde a detecção automática. A lista mostra apenas os dispositivos compatíveis reconhecidos neste computador.
@@ -61,6 +63,14 @@ As funções dependem do protocolo e dos eventos enviados pelo dispositivo. O re
 6. Para controlar velocidades, abra **Resfriamento**, confira sensores e canais e use **Aplicar e ativar**. Na primeira execução, as velocidades atuais são preservadas até a ativação.
 
 Fechar a janela mantém o FreeRGB na bandeja. Para encerrar o aplicativo e solicitar a restauração do controle térmico, use **Sair e restaurar ventoinhas** no menu da bandeja.
+
+### Atualizações automáticas
+
+Ao iniciar e a cada 30 minutos, o FreeRGB consulta a última release estável (`latest`) do repositório público. Se houver uma versão SemVer superior com o ZIP Windows x64 e seu checksum, o botão **Atualizar para v…** aparece no topo da janela. Sem atualização disponível, o botão permanece oculto. Falhas de conexão não interrompem o aplicativo; a situação aparece em **Configurações → Atualizações** e a consulta será repetida automaticamente.
+
+Clique no botão para baixar, verificar o SHA-256, instalar e reiniciar automaticamente. O aplicativo confere a versão do executável, restaura o controle das ventoinhas e encerra o supervisor antes de substituir `FreeRGB.exe` e `PawnIOLib.dll`. Perfis, preferências, `FreeRGB-data` e a configuração de inicialização do Windows são preservados porque a pasta e o caminho do executável continuam os mesmos. A pasta precisa permitir gravação e o PowerShell do Windows deve estar disponível.
+
+Se a substituição falhar, o atualizador tenta restaurar os dois arquivos anteriores, reinicia a versão antiga e apresenta o erro. Os detalhes ficam em `update-error.log`; o backup permanece na pasta `.freergb-update-*` para recuperação. Uma falha na restauração das ventoinhas cancela a atualização e mantém o aplicativo aberto. O checksum verifica a integridade do download; a distribuição é obtida por HTTPS da release oficial. Nenhuma credencial GitHub é necessária para consultar releases públicas.
 
 ## Requisitos
 
@@ -94,6 +104,24 @@ Use **Perfis → Exportar perfis** para salvar um backup da iluminação. A impo
 
 ## Desenvolvimento
 
+O desenvolvimento acontece na branch `develop`. A `main` contém o código destinado à publicação: cada atualização nela executa os testes, compila o aplicativo Windows x64 e publica uma release com tag `vMAJOR.MINOR.PATCH`, ZIP portátil e checksum SHA-256. A versão atual é `0.4.0`.
+
+### Publicar uma versão
+
+1. Trabalhe e integre as alterações na `develop`.
+2. Antes de publicar, atualize a versão na `develop`: `python tools/release.py set 0.4.1` (substitua pela versão desejada). O comando sincroniza `Cargo.toml`, `Cargo.lock` e `app.manifest`; o Tauri herda a versão do Cargo.
+3. Faça commit dos arquivos e abra um pull request de `develop` para `main`. Aguarde o check `windows` e revise as alterações.
+4. Ao integrar o pull request, o workflow `Validate and release` publica o commit exato recebido na `main`. Não é necessário criar a tag ou a release manualmente.
+5. Sincronize a `develop` com a `main` após a publicação, especialmente se o merge tiver usado squash.
+
+Use **PATCH** para correções compatíveis, **MINOR** para funcionalidades compatíveis e **MAJOR** para mudanças incompatíveis. Nesta integração são publicadas versões estáveis `MAJOR.MINOR.PATCH`, sem sufixos de pré-release. A versão deve superar todas as tags estáveis existentes; versões repetidas ou divergentes impedem a publicação. Antes de `1.0.0`, a API ainda está em desenvolvimento e pode mudar entre versões menores.
+
+O workflow valida pushes e pull requests em `develop` e `main`, mas publica somente a `main`. O acionamento manual também publica somente quando selecionada a `main`. Não envie alterações intermediárias à `main`: cada push nela representa uma publicação.
+
+A release é preparada como rascunho com os downloads e só então tornada pública. Se houver falha antes da publicação, confira o rascunho e a tag no GitHub antes de reexecutar; uma tag existente nunca é sobrescrita automaticamente. Releases públicas devem ser corrigidas com uma nova versão.
+
+O workflow usa o `GITHUB_TOKEN` do GitHub Actions com escrita limitada ao job de publicação, dispensando token pessoal. Configure no GitHub regras de proteção para `main` exigindo pull request e o check `windows`, e restrinja pushes diretos e alterações nas tags `v*`. Essas proteções são configurações do repositório, não são aplicadas pelos arquivos locais. Consulte [os gatilhos do GitHub Actions](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow) e [a criação de releases pelo GitHub CLI](https://cli.github.com/manual/gh_release_create).
+
 Para compilar, prepare um ambiente **Windows x64** com Rust estável MSVC, ferramentas C++ do Visual Studio, Windows SDK e WebView2.
 
 ```powershell
@@ -108,11 +136,13 @@ Com Cargo, Node.js e Python disponíveis no ambiente:
 
 ```powershell
 cargo test --locked
-node --test tools/test-discovery.cjs tools/test-model.cjs tools/test-cooling.cjs tools/test-theme.cjs tools/test-microphone-safety.cjs
+python tools/test-release.py
+node --test tools/test-discovery.cjs tools/test-model.cjs tools/test-cooling.cjs tools/test-theme.cjs tools/test-microphone-safety.cjs tools/test-updater.cjs
 python tools/check-manifest.py
+python tools/test-updater.py
 ```
 
-Os testes cobrem descoberta, perfis, temas, curvas térmicas, relatórios HID e segurança das ações de áudio. A verificação do manifesto exige o executável release compilado.
+Os testes cobrem descoberta, perfis, temas, curvas térmicas, relatórios HID, segurança das ações de áudio e atualização. A verificação do manifesto e os testes de atualização exigem o executável release compilado. Os testes do atualizador usam downloads simulados e instalações temporárias, sem atualizar a instalação em uso.
 
 Para verificar a interface e a comunicação com Rust, compile a versão de desenvolvimento e execute:
 

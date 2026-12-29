@@ -1,0 +1,83 @@
+name: Validate and release
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: freergb-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Configure Rust
+        run: rustup default stable-msvc
+      - name: Validate versions
+        id: version
+        run: python tools/release.py check
+      - name: Release tooling tests
+        run: python tools/test-release.py
+      - name: Require a new release version
+        if: github.ref == 'refs/heads/main' || github.base_ref == 'main'
+        run: python tools/release.py check-release
+      - name: Rust tests
+        run: cargo test --locked
+      - name: Interface tests
+        run: node --test tools/test-discovery.cjs tools/test-model.cjs tools/test-cooling.cjs tools/test-theme.cjs tools/test-microphone-safety.cjs tools/test-updater.cjs
+      - name: Build Windows x64
+        run: cargo build --release --locked
+      - name: Check administrator manifest
+        run: python tools/check-manifest.py
+      - name: Offline updater integration tests
+        run: python tools/test-updater.py
+      - name: Package portable application
+        run: python tools/release.py package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FreeRGB-v${{ steps.version.outputs.version }}-windows-x64
+          path: dist/*
+          if-no-files-found: error
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: FreeRGB-${{ needs.windows.outputs.tag }}-windows-x64
+          path: dist
+      - name: Publish tested commit and downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.windows.outputs.tag }}
+          RELEASE_COMMIT: ${{ github.sha }}
+        run: |
+          gh release create "$RELEASE_TAG" dist/* \
+            --target "$RELEASE_COMMIT" \
+            --title "FreeRGB $RELEASE_TAG" \
+            --generate-notes --draft
+          gh release edit "$RELEASE_TAG" --draft=false --latest

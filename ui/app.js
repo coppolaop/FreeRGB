@@ -26,6 +26,21 @@ let registeredButtons='',syncingButtons=false
 const nativeKeyboard=()=>devices.find(d=>RGBModel.nativeKeyboards.includes(d.id))
 const controlled=out=>connected&&p?.channels[out.id]?.enabled&&!(out.key in failures)
 let edit
+const updater=new FreeRGBUpdater({invoke:action=>api(action),changed:()=>drawUpdate(),notify:message=>toast(message)})
+function drawUpdate(){
+ const actions=$('header .actions')
+ if(!actions)return
+ $('#updateAction')?.remove()
+ if(updater.available){
+  const button=document.createElement('button');button.id='updateAction';button.className='primary'
+  button.textContent=updater.installing?'Atualizando…':'Atualizar para v'+updater.available.version
+  button.disabled=updater.installing||updater.checking
+  button.title='Baixar, instalar e reiniciar o FreeRGB. Seus ajustes serão preservados.'
+  button.onclick=()=>updater.install();actions.prepend(button)
+ }
+ const status=$('#updateStatus')
+ if(status)status.textContent=updater.installing?'Baixando e verificando o pacote. O aplicativo será reiniciado automaticamente.':updater.error||(!updater.checked?'Verificando atualizações…':updater.available?'Nova versão disponível. Use o botão Atualizar no topo da janela.':'Nenhuma atualização disponível.')
+}
 function save(){localStorage.freeRGB=JSON.stringify(state);syncShortcuts();syncStandardButtons()}
 function toast(msg){clearTimeout(timer);$('output').hidden=false;$('output').textContent=msg;timer=setTimeout(()=>$('output').hidden=true,3500)}
 async function api(action,frame,args){
@@ -110,7 +125,9 @@ function draw(){
  if(page===4&&targets.length)html='<div class="panel row"><div><h3>Teste de iluminação</h3><p>Escolha uma saída e controle as cores sem editar o perfil.</p></div><button class="primary" '+(scanning?'disabled':'')+' onclick="testDialog()">Testar luzes</button></div>'+html
  if(page===4&&inventory.length)html+='<h2 class="bar">Diagnóstico</h2>'+inventory.map(x=>'<p class="panel">'+escape(x)+'</p>').join('')
  if(page===4)html=`<div class="panel row"><div><h2>Aparência</h2><p>Escolha um tema ou acompanhe automaticamente o sistema operacional.</p></div><label for="theme">Tema <select id="theme" onchange="FreeRGBTheme.set(this.value)">${[['system','Seguir o sistema'],['light','Claro'],['dark','Escuro']].map(([value,label])=>`<option value="${value}" ${FreeRGBTheme.preference===value?'selected':''}>${label}</option>`).join('')}</select></label></div>`+html
+ if(page===4)html='<div class="panel"><h2>Atualizações</h2><p id="updateStatus" role="status"></p><p>As atualizações preservam seus perfis e ajustes. O FreeRGB restaura o controle das ventoinhas antes de reiniciar.</p></div>'+html
  $('section').innerHTML=html
+ drawUpdate()
  if(page===5&&window.CoolingUI)CoolingUI.render()
 }
 function exportProfiles(){
@@ -461,5 +478,7 @@ const discovery=new DeviceDiscovery({
  onEnd:()=>{scanning=false;lastFrame='';if(!modal.open)draw()}
 })
 draw();tick();syncShortcuts();discovery.start()
+updater.check()
+setInterval(()=>updater.check(),30*60*1000)
 window.addEventListener('focus',()=>discovery.check())
 window.addEventListener('beforeunload',()=>discovery.stop())

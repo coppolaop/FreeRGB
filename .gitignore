@@ -1,4 +1,7 @@
 .deps/
+dist/
+.freergb-update-*/
+*.freergb-old
 __pycache__/
 *.log
 /target/

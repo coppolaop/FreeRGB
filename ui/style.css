@@ -25,7 +25,8 @@ h1,h2,h3,p{margin:0}
 h1{font-size:28px;letter-spacing:-1px}
 h2{font-size:21px;letter-spacing:-.6px}
 h3{font-size:16px;letter-spacing:-.25px}
-header{margin-bottom:29px}
+header{margin-bottom:29px;flex-wrap:wrap;gap:16px}
+header .actions{flex-wrap:wrap;max-width:100%}
 .actions select{min-width:140px}
 .hero{position:relative;isolation:isolate;overflow:hidden;border-radius:21px;background:radial-gradient(ellipse at 79% 109%,#412b73,transparent 55%),linear-gradient(110deg,#121221,#191933 65%,#101222);color:white;padding:30px 34px}
 .hero>article{width:37%;min-width:265px}

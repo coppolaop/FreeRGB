@@ -31,7 +31,7 @@ test('two-color effects survive save and import at every scope; older profiles g
 
 test('two-color output moves smoothly between endpoints, loops and applies brightness',()=>{
  const app=fs.readFileSync('ui/app.js','utf8')
- const functions=app.slice(app.indexOf('function colorShiftDuration('),app.indexOf('async function tick('))
+ const functions=app.slice(app.indexOf('function colorShiftDuration('),app.indexOf('function tick('))
  const render=vm.runInNewContext(functions+'\n(source,b,t,speed=50)=>palette(effectValue(source,b,t,speed))[0]')
  const source={e:5,color:'#ff0000',color2:'#0000ff'}
  const frame=(t,b=1)=>Array.from(render(source,b,t))
@@ -67,7 +67,7 @@ test('two-color output moves smoothly between endpoints, loops and applies brigh
 
 test('color cycle blends the spectrum, loops and preserves its position across speed changes',()=>{
  const app=fs.readFileSync('ui/app.js','utf8')
- const functions=app.slice(app.indexOf('function colorShiftDuration('),app.indexOf('async function tick('))
+ const functions=app.slice(app.indexOf('function colorShiftDuration('),app.indexOf('function tick('))
  const render=vm.runInNewContext(functions+'\n(source,b,t,speed=50)=>palette(effectValue(source,b,t,speed))[0]')
  const source={e:3,color:'#795aff'}
  const frame=(t,b=1,speed=50)=>Array.from(render(source,b,t,speed))

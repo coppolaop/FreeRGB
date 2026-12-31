@@ -18,7 +18,7 @@ const escape=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"',
 const options=(list,index)=>list.map((v,i)=>`<option value="${i}" ${index===i?'selected':''}>${escape(v)}</option>`).join('')
 const toggle=(on,code,label)=>`<input class="switch" aria-label="${label}" type="checkbox" ${on?'checked':''} onchange="${code};save()">`
 const range=(obj,key,label)=>`<div class="row"><span class="label" style="color:inherit">${icon(key==='b'?6:4)}${label}</span><b>${obj[key]}%</b></div><input aria-label="${label}" type="range" min="${key==='b'?0:1}" value="${obj[key]}" oninput="edit.${key}=+this.value;this.previousElementSibling.lastChild.textContent=this.value+'%';save()">`
-let inventory=[],failures={},generation=0,scanning=false,sending=false
+let inventory=[],failures={},generation=0,scanning=false,sending=false,nextSendAt=0
 let profileButtonStatus=[]
 let keyboardStatus={active:false,locked:false,error:null}
 let standardButtonStatus={devices:[],error:null}
@@ -327,7 +327,7 @@ function effectValue(source,b,t,speed=50){
 function palette({e,b,c,h}){
  return Array.from({length:e===0?48:1},(_,i)=> (e===0||e===3?[0,4,2].map(n=>255*(1-Math.max(0,Math.min(1,Math.abs((n+(h+i*7.5)/60)%6-3)-1)))):c).map(x=>Math.round(x*b)))
 }
-async function tick(){
+function tick(){
  const t=performance.now()/1000
  document.querySelectorAll('main .art, dialog[open] .art').forEach(el=>{
  const {e,b,c,h}=effect(+el.dataset.id,t)
@@ -339,13 +339,23 @@ async function tick(){
  el.style.filter+=' url("data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"><filter id="c"><feColorMatrix values="'+matrix+'"/></filter></svg>')+'#c")'
  }else if(!b)el.style.filter='grayscale(1) brightness(.5)'
  })
- if(connected&&!scanning&&!discovery.pending){
+ if(connected&&!scanning&&!discovery.pending&&!sending&&performance.now()>=nextSendAt){
  const frame={}
  for(let i=0;i<devices.length;i++)for(const out of devices[i].outputs)if(controlled(out))frame[out.key]=palette(effect(i,t,out))
  const current=trial
  if(current)for(const key of current.selected)frame[key]=[samples[current.i][1]]
  const json=JSON.stringify([frame,microphoneConfig(),keyboardConfig()])
  if(json!==lastFrame){
+  sendFrame(frame,json,current)
+ }
+ }
+ const smooth=v=>v.e===3||v.e===5
+ const smoothColors=smooth(p)||Object.values(p.devices).some(smooth)||Object.values(p.channels).some(smooth)
+ setTimeout(tick,smoothColors?Math.max(0,16-(performance.now()/1000-t)*1000):80)
+}
+// A slow device never stalls previews or queues obsolete animation frames.
+async function sendFrame(frame,json,current){
+  nextSendAt=performance.now()+50
   const request=generation
   lastFrame=json
   sending=true
@@ -366,13 +376,9 @@ async function tick(){
     if(!modal.open)draw()
     toast('Falha de comunicação com o aplicativo.')
    }
-  }finally{sending=false}
- }
- }
- const smooth=v=>v.e===3||v.e===5
- const smoothColors=smooth(p)||Object.values(p.devices).some(smooth)||Object.values(p.channels).some(smooth)
- setTimeout(tick,smoothColors?Math.max(0,16-(performance.now()/1000-t)*1000):80)
+  }finally{sending=false;nextSendAt=Math.max(nextSendAt,performance.now()+16)}
 }
+
 let registered=''
 async function syncShortcuts(){
  const keys=state.keys.join()

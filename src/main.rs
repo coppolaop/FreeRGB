@@ -167,26 +167,33 @@ fn hid_topology() -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-async fn devices_changed(state: tauri::State<'_, Mutex<Controllers>>) -> Result<bool, String> {
-    let topology = hid_topology()?;
-    let mut controllers = state.lock().unwrap();
-    if topology != controllers.topology {
-        return Ok(true);
-    }
-    if controllers
-        .last_wireless_check
-        .is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
-    {
-        controllers.last_wireless_check = Some(Instant::now());
-        return Ok(controllers.usb.receiver.iter().any(|r| r.changed()));
-    }
-    Ok(false)
+async fn devices_changed(app: tauri::AppHandle) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<Controllers>>();
+        let topology = hid_topology()?;
+        let mut controllers = state.lock().unwrap();
+        if topology != controllers.topology {
+            return Ok(true);
+        }
+        if controllers
+            .last_wireless_check
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+        {
+            controllers.last_wireless_check = Some(Instant::now());
+            return Ok(controllers.usb.receiver.iter().any(|r| r.changed()));
+        }
+        Ok(false)
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn scan(state: tauri::State<'_, Mutex<Controllers>>) -> Result<Scan, String> {
-    let _com = Apartment::init()?;
-    Ok(state.lock().unwrap().discover())
+async fn scan(app: tauri::AppHandle) -> Result<Scan, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<Controllers>>();
+        let _com = Apartment::init()?;
+        let result = Ok(state.lock().unwrap().discover());
+        result
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -194,7 +201,7 @@ async fn frame(
     frame: Frame,
     microphone: Option<microphone::Config>,
     keyboard: Option<keyboard_control::Colors>,
-    state: tauri::State<'_, Mutex<Controllers>>,
+    app: tauri::AppHandle,
 ) -> Result<Failures, String> {
     if frame.values().any(|v| v.is_empty() || v.len() > 512) {
         return Err("Paleta inválida".into());
@@ -203,32 +210,35 @@ async fn frame(
     if cfg!(debug_assertions) && std::env::args().any(|s| s == "--autoteste") {
         return Ok(Failures::new());
     }
-    let _com = Apartment::init()?;
-    let mut controllers = state.lock().unwrap();
-    controllers.usb.microphone.config = microphone.unwrap_or_default();
-    controllers.usb.keyboard_colors = keyboard.unwrap_or_default();
-    let mut failures = Failures::new();
-    // Stage the slow GPU writes before any device displays this frame.
-    if let Some(gpu) = &mut controllers.gpu {
-        gpu.prepare(&frame, &mut failures);
-        gpu.commit(&mut failures);
-    }
-    // Other transports can run during the GPU's final settling interval.
-    controllers.usb.apply(&frame, &mut failures);
-    if let Some(internal) = &mut controllers.internal {
-        internal.apply(&frame, &mut failures)
-    }
-    for (name, lamp) in &controllers.lamps {
-        if let Some(colors) = frame.get(name) {
-            if let Err(error) = apply_lamp(lamp, colors) {
-                failures.insert(name.clone(), error);
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<Controllers>>();
+        let _com = Apartment::init()?;
+        let mut controllers = state.lock().unwrap();
+        controllers.usb.microphone.config = microphone.unwrap_or_default();
+        controllers.usb.keyboard_colors = keyboard.unwrap_or_default();
+        let mut failures = Failures::new();
+        // Stage the slow GPU writes before any device displays this frame.
+        if let Some(gpu) = &mut controllers.gpu {
+            gpu.prepare(&frame, &mut failures);
+            gpu.commit(&mut failures);
+        }
+        // Other transports can run during the GPU's final settling interval.
+        controllers.usb.apply(&frame, &mut failures);
+        if let Some(internal) = &mut controllers.internal {
+            internal.apply(&frame, &mut failures)
+        }
+        for (name, lamp) in &controllers.lamps {
+            if let Some(colors) = frame.get(name) {
+                if let Err(error) = apply_lamp(lamp, colors) {
+                    failures.insert(name.clone(), error);
+                }
             }
         }
-    }
-    if let Some(gpu) = &mut controllers.gpu {
-        gpu.wait_ready();
-    }
-    Ok(failures)
+        if let Some(gpu) = &mut controllers.gpu {
+            gpu.wait_ready();
+        }
+        Ok(failures)
+    }).await.map_err(|e| e.to_string())?
 }
 
 fn apply_lamp(lamp: &LampArray, colors: &[[u8; 3]]) -> Result<(), String> {
@@ -265,30 +275,42 @@ fn volume(input: bool) -> windows::core::Result<IAudioEndpointVolume> {
 }
 
 #[tauri::command]
-fn microphone_status(state: tauri::State<'_, Mutex<Controllers>>) -> serde_json::Value {
-    let controllers = state.lock().unwrap();
-    let usb = &controllers.usb;
-    let mut status = usb.microphone.status();
-    status["transportError"] = serde_json::json!(usb.microphone_error);
-    status["buttonError"] = serde_json::json!(usb.headset_button_error);
-    status
+async fn microphone_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    // Synchronous Tauri commands run on the UI thread. Polling must neither
+    // block that thread nor accumulate waiters behind a slow hardware frame.
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<Controllers>>();
+        let controllers = state.try_lock().map_err(|_| "Atualização de hardware em andamento".to_string())?;
+        let usb = &controllers.usb;
+        let mut status = usb.microphone.status();
+        status["transportError"] = serde_json::json!(usb.microphone_error);
+        status["buttonError"] = serde_json::json!(usb.headset_button_error);
+        Ok(status)
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn keyboard_status(state: tauri::State<'_, Mutex<Controllers>>) -> serde_json::Value {
-    state.lock().unwrap().usb.keyboard_status()
+async fn keyboard_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<Controllers>>();
+        let result = Ok(state.try_lock().map_err(|_| "Atualização de hardware em andamento".to_string())?.usb.keyboard_status());
+        result
+    }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn keyboard_lock_set(locked: bool, source: Option<String>, state: tauri::State<'_, Mutex<Controllers>>) -> Result<serde_json::Value, String> {
-    if cfg!(debug_assertions) && std::env::args().any(|a| a == "--autoteste") {
-        return Err("Alterações de teclado bloqueadas no autoteste".into());
-    }
-    let mut controllers = state.lock().unwrap();
-    if source.as_deref().is_some_and(|source| source != controllers.usb.keyboard_source()) {
-        return Err("O teclado de origem mudou; atualize a lista".into());
-    }
-    controllers.usb.set_windows_locked(locked)?;
-    Ok(controllers.usb.keyboard_status())
+async fn keyboard_lock_set(locked: bool, source: Option<String>, app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<Controllers>>();
+        if cfg!(debug_assertions) && std::env::args().any(|a| a == "--autoteste") {
+            return Err("Alterações de teclado bloqueadas no autoteste".into());
+        }
+        let mut controllers = state.lock().unwrap();
+        if source.as_deref().is_some_and(|source| source != controllers.usb.keyboard_source()) {
+            return Err("O teclado de origem mudou; atualize a lista".into());
+        }
+        controllers.usb.set_windows_locked(locked)?;
+        Ok(controllers.usb.keyboard_status())
+    }).await.map_err(|e| e.to_string())?
 }
 
 fn toggle(input: bool) -> Result<bool, String> {
@@ -341,8 +363,12 @@ fn shortcuts(keys: [u8; 4], state: tauri::State<'_, Keys>) -> Result<(), String>
 }
 
 #[tauri::command]
-fn profile_button_status(state: tauri::State<'_, Mutex<Controllers>>) -> Vec<serde_json::Value> {
-    state.lock().unwrap().usb.profile_button_status()
+async fn profile_button_status(app: tauri::AppHandle) -> Result<Vec<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<Controllers>>();
+        let result = Ok(state.try_lock().map_err(|_| "Atualização de hardware em andamento".to_string())?.usb.profile_button_status());
+        result
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -367,32 +393,48 @@ fn smoke_result(result: String, app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn cooling_status(state: tauri::State<'_, Mutex<cooling::Cooling>>) -> cooling::Snapshot {
-    state.lock().unwrap().snapshot.clone()
+async fn cooling_status(app: tauri::AppHandle) -> Result<cooling::Snapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<cooling::Cooling>>();
+        let result = Ok(state.try_lock().map_err(|_| "Atualização de hardware em andamento".to_string())?.snapshot.clone());
+        result
+    }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn cooling_config(
+async fn cooling_config(
     config: cooling::Config,
-    state: tauri::State<'_, Mutex<cooling::Cooling>>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
-    if cfg!(debug_assertions) && std::env::args().any(|a| a == "--autoteste") {
-        return Err("Escritas térmicas bloqueadas no autoteste".into());
-    }
-    state.lock().unwrap().configure(config)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<cooling::Cooling>>();
+        if cfg!(debug_assertions) && std::env::args().any(|a| a == "--autoteste") {
+            return Err("Escritas térmicas bloqueadas no autoteste".into());
+        }
+        let result = state.lock().unwrap().configure(config);
+        result
+    }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn cooling_test(
+async fn cooling_test(
     channel: String,
-    state: tauri::State<'_, Mutex<cooling::Cooling>>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
-    if cfg!(debug_assertions) && std::env::args().any(|a| a == "--autoteste") {
-        return Err("Testes físicos bloqueados no autoteste".into());
-    }
-    state.lock().unwrap().test(channel)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<cooling::Cooling>>();
+        if cfg!(debug_assertions) && std::env::args().any(|a| a == "--autoteste") {
+            return Err("Testes físicos bloqueados no autoteste".into());
+        }
+        let result = state.lock().unwrap().test(channel);
+        result
+    }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn cooling_stop(state: tauri::State<'_, Mutex<cooling::Cooling>>) {
-    state.lock().unwrap().cancel();
+async fn cooling_stop(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Mutex<cooling::Cooling>>();
+        state.lock().unwrap().cancel();
+        Ok(())
+    }).await.map_err(|e| e.to_string())?
 }
 fn hidden_command(name: &str) -> std::process::Command {
     use std::os::windows::process::CommandExt;
@@ -679,6 +721,7 @@ fn main() {
                   loop {
                     let controller_state = handle.state::<Mutex<Controllers>>();
                     let (events, brightness, keyboard_source, presses, status) = if let Ok(mut controllers) = controller_state.try_lock() {
+                        controllers.usb.maintain_lighting();
                         let events = controllers.usb.poll_profile_buttons();
                         let brightness = controllers.usb.take_brightness_presses();
                         let presses = controllers.usb.poll_headset_buttons();

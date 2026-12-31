@@ -12,7 +12,11 @@ class DeviceDiscovery {
  }
  async run(force){
   if(this.busy())return false
-  if(!force&&this.retryAt&&this.now()<this.retryAt)return false
+  if(!force&&this.retryAt&&this.now()<this.retryAt){
+   // A cable handoff must not wait for an unrelated transport's backoff.
+   try{if(!await this.changed())return false}
+   catch{return false}
+  }
   let refresh=force||this.requested||!!this.retryAt
   if(!refresh){
    try{refresh=await this.changed()}

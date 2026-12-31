@@ -41,7 +41,7 @@ jobs:
       - name: Rust tests
         run: cargo test --locked
       - name: Interface tests
-        run: node --test tools/test-discovery.cjs tools/test-model.cjs tools/test-cooling.cjs tools/test-theme.cjs tools/test-microphone-safety.cjs tools/test-updater.cjs
+        run: node --test tools/test-frame-loop.cjs tools/test-discovery.cjs tools/test-model.cjs tools/test-cooling.cjs tools/test-theme.cjs tools/test-microphone-safety.cjs tools/test-updater.cjs
       - name: Build Windows x64
         run: cargo build --release --locked
       - name: Check administrator manifest

@@ -2,6 +2,7 @@
 use crate::{sample, Failures, Frame, Scan};
 use hidapi::{HidApi, HidDevice};
 use std::ffi::CString;
+use std::time::{Duration, Instant};
 
 const MOUSE: u16 = 0x1b7e;
 const MOUSE_PRO: u16 = 0x1b80;
@@ -23,8 +24,31 @@ pub struct Receiver {
     peers: Vec<Peripheral>,
     wireless: bool,
     known: Vec<(u8, u16)>,
+    presence: Option<u8>,
+    pending_peers: bool,
     profile_input: Option<crate::profile_buttons::Input>,
     headset_input: crate::headset_button::Input,
+    maintenance_at: Instant,
+    maintenance_error: Option<String>,
+}
+
+// Bragi requires command 12 even while color frames are being written.
+// The USB mouse reference uses 20s; Slipstream uses 10s for hub and peers.
+const KEEP_ALIVE: Duration = Duration::from_secs(10);
+const KEEP_ALIVE_RETRY: Duration = Duration::from_secs(2);
+
+fn present_endpoints(presence: Option<u8>) -> Vec<u8> {
+    (1..=7).filter(|slot| presence.is_none_or(|mask| mask & (1 << slot) != 0))
+        .map(|slot| 8 + slot).collect()
+}
+
+fn heartbeat_endpoints(wireless: bool, peers: &[Peripheral]) -> Vec<u8> {
+    let mut endpoints = Vec::new();
+    if peers.iter().any(|p| is_mouse(p.pid) && !p.last_palette.is_empty()) {
+        if wireless { endpoints.push(8); }
+        endpoints.extend(peers.iter().filter(|p| is_mouse(p.pid) && !p.last_palette.is_empty()).map(|p| p.endpoint));
+    }
+    endpoints
 }
 
 // Direct mouse USB uses an unnumbered HID report. Audio and the
@@ -68,6 +92,9 @@ impl Transport<'_> {
     fn identify(self, ep: u8) -> Result<u16, String> {
         let r = self.exchange(ep, &[2, 0x12])?;
         Ok(u16::from_le_bytes([r[4], r[5]]))
+    }
+    fn presence(self) -> Result<u8, String> {
+        self.exchange(8, &[2, 0x36]).map(|reply| reply[4] & 0xfe)
     }
 }
 
@@ -153,6 +180,10 @@ fn colors(pid: u16, palette: &[[u8; 3]], microphone: [u8; 3]) -> Vec<u8> {
 }
 
 impl Peripheral {
+    fn invalidate(&mut self) {
+        self.active = false;
+        self.last_palette.clear();
+    }
     fn transport<'a>(&self, dev: &'a HidDevice) -> Transport<'a> {
         Transport {
             dev,
@@ -165,9 +196,8 @@ impl Peripheral {
             if self.endpoint == 8 || port.identify(self.endpoint) == Ok(self.pid) {
                 let _ = port.exchange(self.endpoint, &[1, 3, 0, 1]);
             }
-            self.active = false;
-            self.last_palette.clear();
         }
+        self.invalidate();
     }
     fn send(
         &mut self,
@@ -183,11 +213,11 @@ impl Peripheral {
                 return Err("Pareamento mudou. Atualize a lista.".into());
             }
             port.exchange(ep, &[1, 3, 0, 2])?;
-            self.active = true;
         }
         send_lighting(self.pid, initialize, palette, microphone, |command| {
             port.exchange_raw(ep, command)
         })?;
+        self.active = true;
         self.last_palette = palette.to_vec();
         self.microphone_color = microphone;
         Ok(())
@@ -197,6 +227,21 @@ impl Peripheral {
 impl Receiver {
     pub fn rediscover(api: &HidApi, scan: &mut Scan, mut previous: Vec<Self>) -> Vec<Self> {
         let mut detected = Self::discover(api, scan);
+        // USB charging can move the same mouse away from its wireless slot.
+        // Releasing that old slot would switch the mouse back to hardware mode
+        // while its new transport is taking control.
+        for old in &mut previous {
+            for peer in &mut old.peers {
+                if is_mouse(peer.pid) && detected.iter().any(|receiver| {
+                    receiver.peers.iter().any(|next| {
+                        next.pid == peer.pid
+                            && (receiver.path != old.path || next.endpoint != peer.endpoint)
+                    })
+                }) {
+                    peer.invalidate();
+                }
+            }
+        }
         for receiver in &mut detected {
             if let Some(index) = previous.iter().position(|old| old.path == receiver.path) {
                 let mut old = previous.swap_remove(index);
@@ -211,7 +256,10 @@ impl Receiver {
                         .find(|p| p.pid == HEADSET)
                         .map(|p| p.endpoint);
                 retain_peer_sessions(&mut old.peers, &mut receiver.peers);
-                std::mem::swap(&mut old.device, &mut receiver.device);
+                receiver.maintenance_at = old.maintenance_at;
+                receiver.maintenance_error = old.maintenance_error.take();
+                // Keep the freshly opened handle: a USB reconnect can reuse
+                // the same path while the previous handle is already stale.
                 if mouse_selector(&old.peers) == mouse_selector(&receiver.peers) {
                     if let Some(input) = old.profile_input.as_mut() { input.stop(); }
                     std::mem::swap(&mut old.profile_input, &mut receiver.profile_input);
@@ -255,7 +303,12 @@ impl Receiver {
             if scan.targets.iter().any(|n| n == name) {
                 continue;
             }
-            if let Ok(device) = info.open_device(api) {
+            let opened = info.open_device(api);
+            if let Err(error) = &opened {
+                scan.inventory.push(format!("{name}: interface RGB indisponível: {error}"));
+                scan.retry_required = true;
+            }
+            if let Ok(device) = opened {
                 scan.targets.push(name.into());
                 ports.push(Self {
                     path: info.path().to_owned(),
@@ -277,7 +330,11 @@ impl Receiver {
                     },
                     device,
                     wireless: false,
+                    maintenance_at: Instant::now() + KEEP_ALIVE,
+                    maintenance_error: None,
                     known: vec![],
+                    presence: None,
+                    pending_peers: false,
                     peers: vec![Peripheral {
                         name,
                         endpoint: 8,
@@ -309,17 +366,27 @@ impl Receiver {
         let info = candidates[0];
         let device = info
             .open_device(api)
-            .map_err(|e| scan.inventory.push(format!("Slipstream indisponível: {e}")))
+            .map_err(|e| {
+                scan.inventory.push(format!("Slipstream indisponível: {e}"));
+                scan.retry_required = true;
+            })
             .ok()?;
         let mut peers = Vec::new();
         let mut known = Vec::new();
-        for endpoint in 9..=12 {
-            let port = Transport {
-                dev: &device,
-                mouse_usb: false,
-            };
-            let Ok(pid) = port.identify(endpoint) else {
-                continue;
+        let port = Transport { dev: &device, mouse_usb: false };
+        let presence = port.presence().ok();
+        let mut pending_peers = false;
+        for endpoint in present_endpoints(presence) {
+            let pid = match port.identify(endpoint) {
+                Ok(pid) => pid,
+                Err(error) => {
+                    if presence.is_some() {
+                        pending_peers = true;
+                        scan.retry_required = true;
+                        scan.inventory.push(format!("Slipstream · canal {endpoint} conectado, mas sem resposta RGB: {error}. Nova tentativa automática."));
+                    }
+                    continue;
+                }
             };
             let name = match pid {
                 MOUSE => "Dark Core RGB Pro SE · Slipstream",
@@ -370,7 +437,11 @@ impl Receiver {
             device,
             peers,
             wireless: true,
+            maintenance_at: Instant::now() + KEEP_ALIVE,
+            maintenance_error: None,
             known,
+            presence,
+            pending_peers,
         })
     }
     pub fn changed(&self) -> bool {
@@ -381,7 +452,11 @@ impl Receiver {
             dev: &self.device,
             mouse_usb: false,
         };
-        let found: Vec<_> = (9..=12)
+        let presence = port.presence().ok();
+        if self.pending_peers || presence != self.presence {
+            return true;
+        }
+        let found: Vec<_> = present_endpoints(presence).into_iter()
             .filter_map(|endpoint| {
                 let pid = port.identify(endpoint).ok()?;
                 matches!(pid, MOUSE | MOUSE_PRO | HEADSET).then_some((endpoint, pid))
@@ -393,7 +468,7 @@ impl Receiver {
         for peer in &mut self.peers {
             if let Some(palette) = frame.get(peer.name) {
                 if let Err(error) = peer.send(&self.device, palette, microphone) {
-                    peer.restore(&self.device);
+                    peer.invalidate();
                     failures.insert(peer.name.into(), error);
                 }
             } else {
@@ -405,6 +480,37 @@ impl Receiver {
                 input.stop();
             }
         }
+    }
+    pub fn maintain_lighting(&mut self) {
+        let now = Instant::now();
+        if now < self.maintenance_at { return; }
+        let endpoints = heartbeat_endpoints(self.wireless, &self.peers);
+        let result = (|| -> Result<(), String> {
+            for endpoint in endpoints {
+                Transport { dev: &self.device, mouse_usb: !self.wireless }
+                    .exchange(endpoint, &[0x12])?;
+            }
+            // After a missed heartbeat, reassert software mode and the saved
+            // colors. No hardware-mode command is sent during recovery.
+            if self.maintenance_error.is_some() {
+                for peer in self.peers.iter_mut().filter(|p| is_mouse(p.pid) && !p.last_palette.is_empty()) {
+                    let palette = peer.last_palette.clone();
+                    peer.active = false;
+                    peer.send(&self.device, &palette, peer.microphone_color)?;
+                }
+            }
+            Ok(())
+        })();
+        self.maintenance_at = now + if result.is_ok() { KEEP_ALIVE } else { KEEP_ALIVE_RETRY };
+        let error = result.err();
+        if error != self.maintenance_error {
+            // Sparse connection diagnostics, without recording HID input.
+            use std::io::Write;
+            if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open("mouse-rgb.log") {
+                let _ = writeln!(log, "{:?} {}: {}", std::time::SystemTime::now(), if self.wireless { "Slipstream" } else { "USB" }, error.as_deref().unwrap_or("sessão RGB recuperada"));
+            }
+        }
+        self.maintenance_error = error;
     }
     fn mouse_active(&self) -> bool {
         self.peers.iter().any(|p| is_mouse(p.pid) && p.active)
@@ -427,7 +533,7 @@ impl Receiver {
             {
                 let palette = peer.last_palette.clone();
                 if let Err(error) = peer.send(&self.device, &palette, color) {
-                    peer.restore(&self.device);
+                    peer.invalidate();
                     return Err(error);
                 }
             }
@@ -448,6 +554,7 @@ impl Receiver {
             .as_ref()
             .map(|input| {
                 let mut status = input.status(self.mouse_active());
+                status["lightingError"] = serde_json::json!(self.maintenance_error);
                 if let Some(peer) = self.peers.iter().find(|p| is_mouse(p.pid)) { status["source"] = serde_json::json!(mouse_source(peer.pid)); }
                 status
             })
@@ -463,6 +570,38 @@ impl Drop for Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn receiver_presence_selects_connected_slots_including_the_last_slot() {
+        assert_eq!(present_endpoints(Some(0x06)), [9, 10]);
+        assert_eq!(present_endpoints(Some(0x80)), [15]);
+        assert!(present_endpoints(Some(0)).is_empty());
+        assert!(present_endpoints(Some(1)).is_empty()); // Bit 0 is the receiver.
+        assert_eq!(present_endpoints(None), [9, 10, 11, 12, 13, 14, 15]);
+    }
+
+    #[test]
+    fn mouse_keepalive_targets_usb_or_receiver_and_paired_mouse() {
+        let usb = [peer(MOUSE, 8, true)];
+        assert_eq!(heartbeat_endpoints(false, &usb), [8]);
+        let wireless = [peer(HEADSET, 9, true), peer(MOUSE, 10, true)];
+        assert_eq!(heartbeat_endpoints(true, &wireless), [8, 10]);
+        let moved = [peer(MOUSE_PRO, 12, true)];
+        assert_eq!(heartbeat_endpoints(true, &moved), [8, 12]);
+    }
+
+    #[test]
+    fn mouse_keepalive_stops_when_control_is_disabled_but_recovers_a_lost_session() {
+        let mut mouse = peer(MOUSE, 10, true);
+        // A failed heartbeat retains the desired colors for recovery.
+        mouse.active = false;
+        assert_eq!(heartbeat_endpoints(true, std::slice::from_ref(&mouse)), [8, 10]);
+        // Explicit disable/handoff invalidates those colors and stops traffic.
+        mouse.invalidate();
+        assert!(heartbeat_endpoints(true, &[mouse]).is_empty());
+        assert!(heartbeat_endpoints(true, &[peer(HEADSET, 9, true)]).is_empty());
+        assert!(heartbeat_endpoints(false, &[]).is_empty());
+    }
+
     #[test]
     fn mouse_model_and_notification_source_are_explicit_and_unique() {
         for pid in [MOUSE, MOUSE_PRO] {
@@ -536,6 +675,22 @@ mod tests {
             last_palette: if active { vec![[10, 20, 30]] } else { vec![] },
             microphone_color: [0, 255, 0],
         }
+    }
+
+    #[test]
+    fn failed_mouse_session_reopens_lighting_without_restoring_hardware_mode() {
+        let mut mouse = peer(MOUSE, 10, true);
+        mouse.invalidate();
+        assert!(!mouse.active);
+        assert!(mouse.last_palette.is_empty());
+        let mut commands = Vec::new();
+        send_lighting(mouse.pid, !mouse.active, &[[10, 20, 30]], [0; 3], |command| {
+            commands.push(command.to_vec());
+            Ok([0; 64])
+        }).unwrap();
+        assert_eq!(commands[0], [0x0d, 0, 1]);
+        assert_eq!(commands[1][0], 6);
+        assert_eq!(commands.len(), 2);
     }
 
     #[test]

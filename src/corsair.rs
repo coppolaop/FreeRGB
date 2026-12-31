@@ -248,6 +248,11 @@ impl Usb {
         }
         events
     }
+    pub fn maintain_lighting(&mut self) {
+        for receiver in &mut self.receiver {
+            receiver.maintain_lighting();
+        }
+    }
     pub fn take_brightness_presses(&mut self) -> u32 {
         std::mem::take(&mut self.brightness_presses)
     }

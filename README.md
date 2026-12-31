@@ -104,12 +104,12 @@ Use **Perfis → Exportar perfis** para salvar um backup da iluminação. A impo
 
 ## Desenvolvimento
 
-O desenvolvimento acontece na branch `develop`. A `main` contém o código destinado à publicação: cada atualização nela executa os testes, compila o aplicativo Windows x64 e publica uma release com tag `vMAJOR.MINOR.PATCH`, ZIP portátil e checksum SHA-256. A versão atual é `0.4.0`.
+O desenvolvimento acontece na branch `develop`. A `main` contém o código destinado à publicação: cada atualização nela executa os testes, compila o aplicativo Windows x64 e publica uma release com tag `vMAJOR.MINOR.PATCH`, ZIP portátil e checksum SHA-256. A versão atual é `0.4.1`.
 
 ### Publicar uma versão
 
 1. Trabalhe e integre as alterações na `develop`.
-2. Antes de publicar, atualize a versão na `develop`: `python tools/release.py set 0.4.1` (substitua pela versão desejada). O comando sincroniza `Cargo.toml`, `Cargo.lock` e `app.manifest`; o Tauri herda a versão do Cargo.
+2. Antes de publicar, atualize a versão na `develop`: `python tools/release.py set 0.4.2` (substitua pela versão desejada). O comando sincroniza `Cargo.toml`, `Cargo.lock` e `app.manifest`; o Tauri herda a versão do Cargo.
 3. Faça commit dos arquivos e abra um pull request de `develop` para `main`. Aguarde o check `windows` e revise as alterações.
 4. Ao integrar o pull request, o workflow `Validate and release` publica o commit exato recebido na `main`. Não é necessário criar a tag ou a release manualmente.
 5. Sincronize a `develop` com a `main` após a publicação, especialmente se o merge tiver usado squash.
@@ -137,7 +137,7 @@ Com Cargo, Node.js e Python disponíveis no ambiente:
 ```powershell
 cargo test --locked
 python tools/test-release.py
-node --test tools/test-discovery.cjs tools/test-model.cjs tools/test-cooling.cjs tools/test-theme.cjs tools/test-microphone-safety.cjs tools/test-updater.cjs
+node --test tools/test-frame-loop.cjs tools/test-discovery.cjs tools/test-model.cjs tools/test-cooling.cjs tools/test-theme.cjs tools/test-microphone-safety.cjs tools/test-updater.cjs
 python tools/check-manifest.py
 python tools/test-updater.py
 ```

@@ -84,6 +84,18 @@ test('a transport failure requests recovery without deleting saved bindings',asy
  assert.equal(f.scans,2)
  assert.equal(links.A,3)
 })
+test('unplugging USB during failure backoff discovers the wireless route immediately',async()=>{
+ const f=fixture()
+ await f.controller.check()
+ f.controller.retry()
+ f.setNow(1000)
+ await f.controller.check()
+ assert.equal(f.scans,1,'unchanged topology keeps the failure backoff')
+ f.setChanged(true)
+ await f.controller.check()
+ assert.equal(f.scans,2,'the new transport bypasses the remaining 14 seconds')
+ assert.equal(f.controller.retryAt,0)
+})
 test('empty inventory retries after 30 seconds',async()=>{
  let count=0
  const f=fixture({scan:async()=>{count++;return {targets:[]}}})
